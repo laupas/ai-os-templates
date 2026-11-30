@@ -4,7 +4,7 @@ description: How to make a report the outcome of a task - build a self-contained
 store:
   title: SharePoint HTML report
   category: Microsoft
-  version: "1.1.0"
+  version: "1.1.1"
   author: ai-os templates
   license: MIT
   tags:
@@ -12,6 +12,8 @@ store:
   - sharepoint
   - report
   - html
+  requires:
+  - connectors/sharepoint
   notes: |
     The rules for an HTML report that is uploaded to a SharePoint document library and
     opened directly in SharePoint's built-in HTML viewer. The viewer renders the file
@@ -23,8 +25,8 @@ store:
     build the file, where and how to save it, and what to answer. Any agent whose
     outcome is a report can use it. Give such an agent this skill and these tools of
     the **SharePoint and OneDrive** connector: `search`, `get_site`,
-    `list_libraries`, `list_folder`, `upload_text_file`. The `sharepoint-report` agent
-    is one example.
+    `list_libraries`, `list_folder`, `upload_text_file`. Adding this skill also adds
+    that connector.
 
     To give an agent a default place, add a line such as "Save reports in the library
     `Reports` of https://contoso.sharepoint.com/sites/team" to its prompt.
