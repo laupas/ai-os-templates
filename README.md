@@ -7,7 +7,8 @@ Agents, connectors, triggers and a code connector for
 | Kind | Items |
 |---|---|
 | Connectors | Google Calendar, Gmail, Google Drive, Google Contacts (Google's own MCP servers), Outlook mail and calendar, SharePoint and OneDrive (code connectors, Microsoft Graph), Microsoft 365 (Work IQ, needs Work IQ billing), Azure DevOps, Playwright browser, GitHub (read-only), Homey, Hello world (code connector) |
-| Agents | calendar, contacts, inbox-triage, drive, browser, github, homey, weather, second-brain |
+| Agents | calendar, contacts, inbox-triage, drive, browser, github, homey, weather, second-brain, sharepoint-report |
+| Skills | sharepoint-report (HTML reports for SharePoint's HTML viewer) |
 | Triggers | Morning brief, Weekly inbox summary |
 
 Adding an agent also adds the connectors and skills it uses from here, if you do not
