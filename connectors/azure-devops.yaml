@@ -1,0 +1,77 @@
+description: Azure DevOps through Microsoft's remote MCP server - work items, boards, repos, pull requests, pipelines and wikis of one organization
+config:
+  type: http
+  url: https://mcp.dev.azure.com/${ADO_ORGANIZATION}
+  oauth:
+    authorization_endpoint: https://login.microsoftonline.com/${M365_TENANT_ID}/oauth2/v2.0/authorize
+    token_endpoint: https://login.microsoftonline.com/${M365_TENANT_ID}/oauth2/v2.0/token
+    client_id: ${M365_CLIENT_ID}
+    client_secret: ${M365_CLIENT_SECRET}
+    scopes:
+    - https://mcp.dev.azure.com/.default
+    - offline_access
+enabled: true
+sign_in: per_user
+shared_fallback: false
+store:
+  title: Azure DevOps
+  category: Microsoft
+  version: "1.0.0"
+  author: ai-os templates
+  license: MIT
+  homepage: https://learn.microsoft.com/en-us/azure/devops/mcp-server/remote-mcp-server
+  tags:
+  - microsoft
+  - azure-devops
+  - developer
+  - oauth
+  notes: |
+    Uses Microsoft's hosted Azure DevOps MCP server for one organization. Every user
+    signs in with their own work account on the Connectors page, and can only reach
+    what their own Azure DevOps permissions allow. The organization must be backed by
+    a Microsoft Entra tenant; standalone Microsoft account organizations are not
+    supported.
+
+    It needs an app registration in that Entra tenant; the one you use for Outlook or
+    single sign-on will do. Set it up once:
+
+    1. Make sure the **Azure DevOps MCP** application exists in your tenant. If the
+       search in step 3 finds nothing, a tenant administrator adds it once:
+       `az ad sp create --id 2a72489c-aab2-4b65-b93a-a91edccf33b8`.
+    2. In the [Entra admin center](https://entra.microsoft.com/), **App registrations**:
+       a single tenant app with platform *Web* and the redirect URI
+       `https://<your ai-os address>/api/oauth/callback`
+       (on your own machine: `http://localhost:8080/api/oauth/callback`).
+    3. **API permissions, Add a permission, APIs my organization uses, Azure DevOps
+       MCP, Delegated**: what agents may do, e.g. `wit.read`, `work.read`,
+       `repos.read`, `pipelines.read` and `wiki.read` to read; add `wit.write` or
+       `repos.write` only if agents should change things. Avoid `Ado.Mcp.Tools`: it
+       overrides the others and allows every tool. Then **Grant admin consent**.
+    4. **Certificates & secrets, New client secret**, and copy its *Value*.
+    5. Fill in below the organization (the `<org>` in `dev.azure.com/<org>`), the
+       tenant id (Overview, *Directory (tenant) ID*), the client id (*Application
+       (client) ID*) and the secret.
+
+    The connector asks for every permission granted in step 3, so that list decides
+    what agents can do. A narrow grant of tools on the agent is the next guard.
+  variables:
+  - variable: ADO_ORGANIZATION
+    label: Azure DevOps organization
+    hint: 'The <org> in https://dev.azure.com/<org>.'
+    secret: false
+    required: true
+  - variable: M365_TENANT_ID
+    label: Entra tenant id
+    hint: 'Entra admin center, the app registration, Overview: Directory (tenant) ID.'
+    secret: false
+    required: true
+  - variable: M365_CLIENT_ID
+    label: Entra client id
+    hint: 'The app registration, Overview: Application (client) ID.'
+    secret: false
+    required: true
+  - variable: M365_CLIENT_SECRET
+    label: Entra client secret
+    hint: 'The app registration, Certificates & secrets: the value of a client secret.'
+    secret: true
+    required: true
