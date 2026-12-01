@@ -1,5 +1,5 @@
 ---
-description: 'Answers questions about projects (jobs) in Deltek Maconomy, read only: find a project, its customer, project manager, status and phase, dates, budgeted versus registered hours, registered, invoiced and open amounts. Use for "how is project X doing", "which projects does customer Y have", "my open projects", "hours booked on job 10042".'
+description: 'Answers questions about projects (jobs) in Deltek Maconomy, read only: find a project, its customer, project manager and deputy, status and phase, dates, budgeted versus registered hours, registered, invoiced and open amounts. Use for "how is project X doing", "which projects does customer Y have", "my open projects", "hours booked on job 10042".'
 model: sonnet
 enabled: true
 builtin_tools: []
@@ -14,7 +14,7 @@ connectors:
 store:
   title: Maconomy projects
   category: Business
-  version: "1.0.0"
+  version: "1.0.1"
   author: ai-os templates
   license: MIT
   homepage: https://www.deltek.com/en/products/project-erp/maconomy
@@ -54,6 +54,12 @@ Ask for these with `fields` on `maconomy_search`; one search usually answers the
 question, so you rarely need `maconomy_get` (a whole card has hundreds of fields).
 For anything not in this table, look it up with `maconomy_describe("jobs", "filter")`
 before you use it; never guess a field name.
+
+Installations rename the ten free people slots, `employeenumber1` to
+`employeenumber10` (names in `employee1name` to `employee10name`): the web client may
+show one as "Project Deputy", "Finance" or another role. When the user asks for a
+role that has no field of its own, search those ten name fields on the job before
+you say Maconomy does not have it, and never fill a role in from what the user says.
 
 ## How to search
 
