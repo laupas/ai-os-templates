@@ -13,13 +13,15 @@ config:
     - Calendars.ReadWrite
     - People.Read
     - offline_access
+    - openid
+    - profile
 enabled: true
 sign_in: per_user
 shared_fallback: false
 store:
   title: Outlook (mail and calendar)
   category: Microsoft
-  version: "1.0.1"
+  version: "1.0.2"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/graph/outlook-mail-concept-overview
@@ -49,8 +51,9 @@ store:
        `https://<your ai-os address>/api/oauth/callback`
        (on your own machine: `http://localhost:8080/api/oauth/callback`).
     2. **API permissions, Add a permission, Microsoft Graph, Delegated**: `User.Read`,
-       `Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite`, `People.Read` and
-       `offline_access`. If your tenant does not let users consent themselves,
+       `Mail.ReadWrite`, `Mail.Send`, `Calendars.ReadWrite`, `People.Read`,
+       `offline_access`, `openid` and `profile` (the last two let the Connectors page
+       show who signed in). If your tenant does not let users consent themselves,
        **Grant admin consent**.
     3. **Certificates & secrets, New client secret**, and copy its *Value*.
     4. Paste the tenant id (Overview, *Directory (tenant) ID*), the client id

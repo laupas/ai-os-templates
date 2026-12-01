@@ -146,10 +146,29 @@ async def test_sign_in_names_maconomys_own_provider_without_pkce(fake) -> None:
 async def test_maconomy_redeems_the_code_and_renews_the_session(fake) -> None:
     asked = {"code": "good", "redirect_uri": "https://ai-os.example/api/oauth/callback"}
     signed = await maconomy.sign_in("finish", asked, fake.settings(session_minutes=30))
+    # No employee card to read: signed in all the same, without an account.
     assert signed == {"access_token": "session-1", "refresh_token": "session-1", "expires_in": 1800}
-    assert fake.requests[-1]["mode"] == "X-Reconnect"
+    assert fake.sent("GET /api/auth/inst/login")[-1]["mode"] == "X-Reconnect"
     renewed = await maconomy.sign_in("refresh", {"refresh_token": "session-1"}, fake.settings())
     assert renewed["access_token"] == "session-2"
+
+
+async def test_the_sign_in_names_who_signed_in(fake) -> None:
+    me = {"employeenumber": "1234", "name1": "Ada Lovelace", "salary": 1}
+    fake.records["data;any"] = {"card": {"records": [{"data": me}]}}
+    asked = {"code": "good", "redirect_uri": "https://ai-os.example/api/oauth/callback"}
+    signed = await maconomy.sign_in("finish", asked, fake.settings())
+    assert signed["account"] == {"name": "Ada Lovelace", "details": {"Employee": "1234"}}
+    loaded = fake.sent("POST /api/containers/inst/api_currentemployee/instances/inst-1/data")
+    assert loaded and fake.requests[-2]["auth"] == "X-Reconnect session-1"
+
+
+async def test_a_missing_setting_is_named(fake) -> None:
+    assert (
+        "Installation is not set" in (await maconomy.check(fake.settings(shortname="")))["detail"]
+    )
+    no_address = await maconomy.check(fake.settings(base_url="http://example.com"))
+    assert "API address is not set" in no_address["detail"]
 
 
 async def test_a_refused_code_says_why_and_never_shows_the_code(fake) -> None:

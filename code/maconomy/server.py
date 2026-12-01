@@ -79,8 +79,16 @@ class Maconomy:
         """Told of a new session token Maconomy sends back (`Maconomy-Reconnect`).
         Only outside ai-os, which renews the session itself."""
         local = self.base.startswith(("http://127.0.0.1:", "http://localhost:"))
-        if not (self.base.startswith("https://") or local) or not self.shortname:
-            raise MaconomyError("the connector has no https API address or installation set")
+        if not (self.base.startswith("https://") or local):
+            raise MaconomyError(
+                "the connector's API address is not set (or not https): "
+                "https://<company>maconomy.deltekenterprise.com/maconomy-api"
+            )
+        if not self.shortname:
+            raise MaconomyError(
+                "the connector's Installation is not set: the short name, as in "
+                "<API address>/auth/<installation> (the web client's config.js has it)"
+            )
 
     @property
     def auth_url(self) -> str:
@@ -458,11 +466,36 @@ async def sign_in(step: str, asked: dict[str, Any], settings: dict[str, Any]) ->
         }
     if step == "finish":
         token = await maconomy.login(oidc_authorization(asked["redirect_uri"], asked["code"]))
-    elif step == "refresh":
+        signed = {"access_token": token, "refresh_token": token, "expires_in": lifetime}
+        account = await signed_in_account(settings, token)
+        return {**signed, "account": account} if account else signed
+    if step == "refresh":
         token = await maconomy.login(f"X-Reconnect {asked['refresh_token']}")
-    else:
-        raise MaconomyError(f"unknown sign-in step {step}")
-    return {"access_token": token, "refresh_token": token, "expires_in": lifetime}
+        return {"access_token": token, "refresh_token": token, "expires_in": lifetime}
+    raise MaconomyError(f"unknown sign-in step {step}")
+
+
+async def signed_in_account(settings: dict[str, Any], token: str) -> dict[str, Any] | None:
+    """Who signed in, for the console: name, employee number, email, company. A
+    sign-in does not fail when this cannot be read."""
+    try:
+        me = json.loads(await Tools(Maconomy(settings, token), settings).maconomy_me())
+    except (MaconomyError, ValueError, KeyError):
+        return None
+    if not isinstance(me, dict):
+        return None
+    full = " ".join(str(me[k]) for k in ("firstname", "lastname") if me.get(k))
+    name = str(me.get("name1") or full or me.get("employeenumber") or "")
+    if not name:
+        return None
+    labels = {
+        "employeenumber": "Employee",
+        "electronicmailaddress": "Email",
+        "companyname1var": "Company",
+        "departmentnumber": "Department",
+    }
+    details = {label: str(me[field]) for field, label in labels.items() if me.get(field)}
+    return {"name": name, "details": details}
 
 
 async def check(settings: dict[str, Any]) -> dict[str, Any]:

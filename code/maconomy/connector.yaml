@@ -31,7 +31,10 @@ settings:
       x-locked: true
       x-order: 2
       x-group: Maconomy
-      description: The installation's short name, as in /auth/<shortname> (the web client's config.js names it).
+      description: >-
+        The installation's short name, as in <API address>/auth/<installation>
+        (e.g. the web client's /config/config.js has it as mconfigShortname). Not a
+        container: those are listed below.
     api_version:
       type: string
       title: Containers API version
@@ -47,7 +50,8 @@ settings:
       x-order: 4
       x-group: Data
       description: >-
-        What agents may read, and nothing else. `search_fields` are searched by
+        What agents may read, and nothing else; leave it as it is unless you know
+        the container names. `search_fields` are searched by
         plain text; `list_fields` are shown in a result list. Key fields come from
         Maconomy. `GET <API address>/containers/<installation>` lists every name.
       items:
