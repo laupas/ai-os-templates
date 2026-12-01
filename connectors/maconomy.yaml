@@ -1,4 +1,4 @@
-description: Deltek Maconomy (ERP) of each user's own account, through the Maconomy RESTful API (read only)
+description: Deltek Maconomy (ERP) of each user's own account, through the Maconomy RESTful API
 config:
   code: maconomy
 enabled: true
@@ -7,7 +7,7 @@ shared_fallback: false
 store:
   title: Deltek Maconomy
   category: Business
-  version: "0.1.1"
+  version: "0.2.0"
   author: ai-os templates
   license: MIT
   homepage: https://www.deltek.com/en/products/project-erp/maconomy
@@ -22,8 +22,11 @@ store:
     A **code connector**: a small Python server that ai-os runs itself and that reads
     Deltek Maconomy through its RESTful API, as the signed-in user. Every user signs
     in with Microsoft on the Connectors page and sees exactly what they see in
-    Maconomy. It only reads: jobs, customers, timesheets and expense sheets by
-    default, any container you list. Installing it copies `code/maconomy/` into your
+    Maconomy. It reads jobs, customers, timesheets and expense sheets by default,
+    any container you list. It changes nothing unless you turn **Read only** off and
+    name the containers under **Changeable containers**; then an agent may change
+    any card field Maconomy lets change there, each change approved by a human who
+    sees the old and new values. Installing it copies `code/maconomy/` into your
     configuration repository and adds the `maconomy` agent. Read the code first: it
     runs inside your installation.
 

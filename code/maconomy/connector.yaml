@@ -6,11 +6,18 @@
 description: >-
   Deltek Maconomy (ERP) of the signed-in user, through the Maconomy RESTful API:
   search and read jobs, customers, timesheets and expense sheets, or any other
-  container an administrator lists. Read only; each user sees what they see in
-  Maconomy.
+  container an administrator lists, and change a record's fields where an
+  administrator allows it, each change approved by a human. Each user sees and
+  changes only what they may in Maconomy.
 
 sign_in: true
 check: true
+
+# Every change is approved by a human. Before that, the preflight refuses what
+# cannot go through and words the question as old -> new values.
+approval:
+  always: [maconomy_update]
+  preflight: [maconomy_update]
 
 settings:
   type: object
@@ -87,6 +94,25 @@ settings:
       x-locked: true
       x-group: Data
       description: A search or a table pane is cut off here; a search says where to go on.
+    read_only:
+      type: boolean
+      title: Read only
+      default: true
+      x-locked: true
+      x-order: 5
+      x-group: Changes
+      description: Offer only the tools that read. Turn off to let agents change records (each change approved by a human).
+    writable:
+      type: array
+      title: Changeable containers
+      default: []
+      x-locked: true
+      x-order: 6
+      x-group: Changes
+      items: {type: string}
+      description: >-
+        Containers whose records may be changed (e.g. jobs), any card field Maconomy
+        itself lets change. Each must also be in Containers.
     me_container:
       type: string
       title: Signed-in employee

@@ -31,8 +31,9 @@ SPECS = {
         "filter": {"jobnumber": {"type": "string", "key": True}, "jobname": {"type": "string"}},
         "card": {
             "jobnumber": {"type": "string", "key": True, "title": "Job"},
-            "jobname": {"type": "string", "title": "Name", "mandatory": True},
+            "jobname": {"type": "string", "title": "Name", "mandatory": True, "update": True},
             "budget": {"type": "amount"},
+            "employeenumber4": {"type": "string", "update": True},
         },
     },
     "timesheets": {
@@ -54,6 +55,8 @@ class FakeMaconomy:
         self.requests: list[dict] = []
         self.answers: dict[str, tuple[int, dict, dict]] = {}
         self.records: dict[str, dict] = {}
+        self.loaded: dict = {}
+        self.updated: dict | None = None
         app = web.Application()
         app.router.add_route("*", "/{path:.*}", self._handle)
         self.server = TestServer(app)
@@ -98,8 +101,25 @@ class FakeMaconomy:
                 {"meta": {"containerName": container, "containerInstanceId": "inst-1"}},
                 headers={"Maconomy-Concurrency-Control": '"cc-1"'},
             )
+        if request.method == "POST" and parts[5:] == [
+            "instances",
+            "inst-1",
+            "data",
+            "panes",
+            "card",
+            "0",
+        ]:
+            self.updated = {**self.loaded, **(body or {}).get("data", {})}
+            return web.json_response({"panes": {"card": {"records": [{"data": self.updated}]}}})
         if request.method == "POST" and parts[5:7] == ["instances", "inst-1"]:
             record = self.records.get(parts[7] if len(parts) > 7 else "")
+            if record is not None:
+                self.loaded = dict(
+                    ((record.get("card") or {}).get("records") or [{}])[0].get("data") or {}
+                )
+                return web.json_response(
+                    {"panes": record}, headers={"Maconomy-Concurrency-Control": '"cc-2"'}
+                )
             if record is None:
                 return web.json_response({"errorMessage": "No such record"}, status=404)
             return web.json_response({"panes": record})
@@ -131,8 +151,8 @@ async def fake():  # type: ignore[no-untyped-def]
     await server.server.close()
 
 
-def _tools(fake: FakeMaconomy, token: str | None = "session-1") -> maconomy.Tools:
-    settings = fake.settings()
+def _tools(fake: FakeMaconomy, token: str | None = "session-1", **more: object) -> maconomy.Tools:
+    settings = fake.settings(**more)
     return maconomy.Tools(maconomy.Maconomy(settings, token), settings)
 
 
@@ -253,7 +273,9 @@ async def test_a_record_is_loaded_through_an_instance_and_the_instance_closed(fa
         fake.sent("DELETE /api/containers/inst/jobs/instances/inst-1")[0],
     )
     # Maconomy returns only the fields an instance names: every card field, by default.
-    assert opened["body"] == {"panes": {"card": {"fields": ["jobnumber", "jobname", "budget"]}}}
+    assert opened["body"] == {
+        "panes": {"card": {"fields": ["jobnumber", "jobname", "budget", "employeenumber4"]}}
+    }
     assert loaded["concurrency"] == '"cc-1"' and loaded["body"] == {}
     assert closed["concurrency"] is None  # Maconomy refuses one on a delete
 
@@ -292,13 +314,14 @@ async def test_me_is_the_signed_in_employee_in_a_few_fields(fake) -> None:
     assert opened["body"] == {"panes": {"card": {"fields": ["employeenumber", "name1"]}}}
 
 
-async def test_describe_names_keys_types_and_titles(fake) -> None:
+async def test_describe_names_keys_types_titles_and_what_can_change(fake) -> None:
     described = json.loads(await _tools(fake).maconomy_describe("jobs", "card"))
     assert described == {
         "card": {
             "jobnumber": {"type": "string", "key": True, "title": "Job"},
-            "jobname": {"type": "string", "title": "Name", "mandatory": True},
+            "jobname": {"type": "string", "title": "Name", "mandatory": True, "update": True},
             "budget": {"type": "amount"},
+            "employeenumber4": {"type": "string", "update": True},
         }
     }
 
@@ -344,7 +367,7 @@ async def test_check_says_whether_microsoft_sign_in_is_offered(fake) -> None:
     assert (await maconomy.check(fake.settings(base_url="http://example.com")))["ok"] is False
 
 
-def test_only_reading_tools_are_offered() -> None:
+def test_only_reading_tools_are_offered_unless_changes_are_allowed() -> None:
     assert maconomy.TOOLS == [
         "maconomy_me",
         "maconomy_containers",
@@ -352,3 +375,81 @@ def test_only_reading_tools_are_offered() -> None:
         "maconomy_search",
         "maconomy_get",
     ]
+    assert maconomy.WRITING == ["maconomy_update"]
+    assert maconomy.DEFAULTS["read_only"] is True and maconomy.DEFAULTS["writable"] == []
+
+
+def _job(fake: FakeMaconomy, deputy: str) -> None:
+    card = {"jobnumber": "10042", "jobname": "Digital Office", "employeenumber4": deputy}
+    fake.records["data;jobnumber=10042"] = {"card": {"records": [{"data": card}]}}
+
+
+async def test_a_field_is_changed_with_the_version_maconomy_gave_on_loading(fake) -> None:
+    _job(fake, "2000001")
+    tools = _tools(fake, read_only=False, writable=["jobs"])
+    answer = json.loads(
+        await tools.maconomy_update(
+            "jobs", "10042", {"employeenumber4": "1040012"}, {"employeenumber4": "2000001"}
+        )
+    )
+    assert answer == {"changed": {"employeenumber4": "1040012"}, "record": {"jobnumber": "10042"}}
+    opened = fake.sent("POST /api/containers/inst/jobs/instances")[0]
+    assert opened["body"] == {"panes": {"card": {"fields": ["jobnumber", "employeenumber4"]}}}
+    update = fake.sent("POST /api/containers/inst/jobs/instances/inst-1/data/panes/card/0")[0]
+    assert update["body"] == {"data": {"employeenumber4": "1040012"}}
+    assert update["concurrency"] == '"cc-2"'  # the one from loading, not from opening
+    assert fake.sent("DELETE /api/containers/inst/jobs/instances/inst-1")
+
+
+async def test_nothing_is_written_when_the_value_is_no_longer_what_was_read(fake) -> None:
+    _job(fake, "1099999")  # somebody changed it since
+    tools = _tools(fake, read_only=False, writable=["jobs"])
+    with pytest.raises(maconomy.MaconomyError, match="no longer has what you read"):
+        await tools.maconomy_update(
+            "jobs", "10042", {"employeenumber4": "1040012"}, {"employeenumber4": "2000001"}
+        )
+    assert fake.updated is None
+    assert fake.sent("DELETE /api/containers/inst/jobs/instances/inst-1")
+
+
+async def test_only_allowed_containers_and_fields_maconomy_lets_change(fake) -> None:
+    _job(fake, "2000001")
+    tools = _tools(fake, read_only=False, writable=["jobs"])
+    with pytest.raises(maconomy.MaconomyError, match="does not let these change: budget"):
+        await tools.maconomy_update("jobs", "10042", {"budget": 1}, {"budget": 0})
+    with pytest.raises(maconomy.MaconomyError, match="no card field nope"):
+        await tools.maconomy_update("jobs", "10042", {"nope": 1}, {"nope": 0})
+    with pytest.raises(maconomy.MaconomyError, match="read these first"):
+        await tools.maconomy_update("jobs", "10042", {"jobname": "x"}, {})
+    with pytest.raises(maconomy.MaconomyError, match="cannot be changed here"):
+        await _tools(fake, read_only=False).maconomy_update(
+            "jobs", "10042", {"jobname": "x"}, {"jobname": "y"}
+        )
+    assert fake.updated is None
+
+
+def test_the_human_is_asked_old_and_new_and_spared_what_cannot_go_through() -> None:
+    settings = maconomy.DEFAULTS | {"read_only": False, "writable": ["jobs"]}
+    asked = maconomy.preflight(
+        "maconomy_update",
+        {
+            "container": "jobs",
+            "key": "10042",
+            "changes": {"employeenumber4": "1040012", "jobname": "New"},
+            "expected": {"employeenumber4": "2000001", "jobname": ""},
+        },
+        settings,
+    )
+    assert asked == {
+        "ask": "Change jobs 10042 in Maconomy?\n"
+        '- employeenumber4: "2000001" -> "1040012"\n'
+        '- jobname: (empty) -> "New"'
+    }
+    no_old = {"container": "jobs", "key": "1", "changes": {"jobname": "x"}, "expected": {}}
+    assert "read these first" in maconomy.preflight("maconomy_update", no_old, settings)["deny"]
+    other = {**no_old, "container": "customercard", "expected": {"jobname": "y"}}
+    assert "cannot be changed" in maconomy.preflight("maconomy_update", other, settings)["deny"]
+    read_only = maconomy.DEFAULTS | {"writable": ["jobs"]}
+    assert "deny" in maconomy.preflight(
+        "maconomy_update", {**no_old, "expected": {"jobname": "y"}}, read_only
+    )

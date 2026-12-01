@@ -22,6 +22,7 @@ only reads; every user sees what they see in Maconomy.
 | `maconomy_describe(container, pane=None)` | panes and fields from Maconomy's specification |
 | `maconomy_search(container, text, restriction, fields, order_by, limit, offset)` | a filter; `text` searches the search fields, `restriction` is Maconomy's own syntax; `next_offset` when there is more |
 | `maconomy_get(container, key, panes=["card"], fields=None)` | one record by its key (a value, or an object for several key fields); `table` for its lines |
+| `maconomy_update(container, key, changes, expected)` | changes card fields of one record; only with *Read only* off and the container under *Changeable containers*; approved by a human every time |
 
 A search is `POST /containers/<shortname>/<container>/filter`. One record is read as
 the web client does: `POST …/instances` naming the panes and fields wanted (Maconomy
@@ -128,8 +129,15 @@ working between renewals. Descending order is `{"field": …, "ascending": false
 Records carry action links (`action:init-create`, `action:update`, `action:delete`
 and more) for the write tools to come.
 
-## Not yet
+## Changing records
 
-Writing (timesheet lines, expense sheets) comes as separate tools, each approved by
-a human, after the checklist has shown the field names, the links Maconomy offers on
-a record and its concurrency control.
+`maconomy_update` changes any card field the specification marks `update: true`
+(on a standard job, 278 of 561), and only on containers listed under *Changeable
+containers*, with *Read only* off. The agent passes the new values and the values it
+read (`expected`). The preflight refuses what cannot go through and asks the human
+with old -> new values; the tool then loads the record, refuses if a value is no
+longer what was read, and posts the change to `…/instances/<id>/data/panes/card/0`
+with the `Maconomy-Concurrency-Control` value Maconomy gave on loading. Maconomy
+checks the user's own rights as in the web client.
+
+Not yet: table rows (timesheet and expense lines), creating and deleting records.

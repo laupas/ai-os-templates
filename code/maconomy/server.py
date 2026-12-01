@@ -40,6 +40,8 @@ DEFAULTS: dict[str, Any] = {
     "containers": [],
     "max_rows": 200,
     "me_container": "api_currentemployee",
+    "read_only": True,
+    "writable": [],
     "session_minutes": 20,
 }
 AUTH_TYPE = "application/vnd.deltek.maconomy.authentication+json; charset=utf-8; version=3.0"
@@ -233,6 +235,7 @@ class Tools:
         self._containers = {c["name"]: c for c in settings["containers"] if c.get("name")}
         self._max_rows = int(settings["max_rows"])
         self._me = str(settings["me_container"])
+        self._writable = set(settings.get("writable") or [])
         self._specs: dict[str, dict[str, dict[str, dict]]] = {}
 
     def _container(self, name: str) -> dict[str, Any]:
@@ -300,8 +303,8 @@ class Tools:
 
     async def maconomy_describe(self, container: str, pane: str | None = None) -> str:
         """The panes of a container (card: the record, table: its lines, filter:
-        the search list) and their fields: type, title, whether it is a key and
-        whether it is mandatory. Use it to learn real field names before you write a
+        the search list) and their fields: type, title, whether it is a key, is
+        mandatory, or can be changed (`update`). Use it to learn real field names before you write a
         restriction or ask for fields; a pane has hundreds, so name the pane."""
         self._container(container)
         described = {}
@@ -312,7 +315,7 @@ class Tools:
                 field: {
                     k: v
                     for k, v in (meta if isinstance(meta, dict) else {}).items()
-                    if k in ("type", "title", "key", "mandatory", "enumType")
+                    if k in ("type", "title", "key", "mandatory", "update", "enumType")
                     and v not in (None, False)
                 }
                 for field, meta in fields.items()
@@ -420,6 +423,125 @@ class Tools:
         rows = (found.get("card") or {}).get("records") or []
         return _json(_only(_compact(rows[0].get("data") or {}), fields) if rows else None)
 
+    async def maconomy_update(
+        self,
+        container: str,
+        key: dict[str, str] | str,
+        changes: dict[str, Any],
+        expected: dict[str, Any],
+    ) -> str:
+        """Changes fields on one record's card. A human approves every change first.
+
+        `key` names the record as in maconomy_get. `changes` maps each field to its
+        new value; `expected` maps the same fields to the values you read just
+        before (with maconomy_get): the human sees old and new, and nothing is
+        written if a value is no longer what you read. Only fields Maconomy lets
+        change can be changed (maconomy_describe: the card's fields). Answers the
+        fields as Maconomy has them afterwards."""
+        if container not in self._writable:
+            allowed = ", ".join(sorted(self._writable)) or "none"
+            raise MaconomyError(f"{container} cannot be changed here; these can: {allowed}")
+        self._container(container)
+        problem = update_problem(changes, expected)
+        if problem:
+            raise MaconomyError(problem)
+        card = (await self._spec(container)).get("card") or {}
+        unknown = [f for f in changes if f not in card]
+        if unknown:
+            raise MaconomyError(f"{container} has no card field {', '.join(unknown)}")
+        fixed = [f for f in changes if not (card[f] or {}).get("update")]
+        if fixed:
+            raise MaconomyError(f"Maconomy does not let these change: {', '.join(fixed)}")
+        names = await self._keys(container)
+        values = key if isinstance(key, dict) else dict(zip(names[:1], [key], strict=False))
+        if not values or any(n not in values for n in names):
+            raise MaconomyError(f"{container} is named by {', '.join(names)}")
+        path = "".join(f";{quote(k, safe='')}={quote(str(v), safe='')}" for k, v in values.items())
+        fields = list(dict.fromkeys([*names, *changes]))
+        url = self._maconomy.containers_url(container)
+        instance, headers = await self._maconomy.call(
+            "POST", url + "/instances", {"panes": {"card": {"fields": fields}}}
+        )
+        instance_id = (instance.get("meta") or {}).get("containerInstanceId")
+        if not instance_id:
+            raise MaconomyError(f"Maconomy opened no instance of {container}")
+        try:
+            loaded, headers = await self._maconomy.call(
+                "POST",
+                f"{url}/instances/{instance_id}/data{path}",
+                {},
+                {"Maconomy-Concurrency-Control": headers.get("Maconomy-Concurrency-Control", "")},
+            )
+            records = ((loaded.get("panes") or {}).get("card") or {}).get("records") or []
+            if not records:
+                raise MaconomyError(f"no {container} record {values}")
+            current = records[0].get("data") or {}
+            moved = {f: current.get(f) for f in changes if not _same(current.get(f), expected[f])}
+            if moved:
+                raise MaconomyError(
+                    f"not changed: the record no longer has what you read; now {_json(moved)}"
+                )
+            updated, _ = await self._maconomy.call(
+                "POST",
+                f"{url}/instances/{instance_id}/data/panes/card/0",
+                {"data": changes},
+                {"Maconomy-Concurrency-Control": headers.get("Maconomy-Concurrency-Control", "")},
+            )
+        finally:
+            with contextlib.suppress(MaconomyError):
+                await self._maconomy.call("DELETE", f"{url}/instances/{instance_id}")
+        after = ((updated.get("panes") or {}).get("card") or {}).get("records") or [{}]
+        data = after[0].get("data") or {}
+        return _json({"changed": {f: data.get(f) for f in changes}, "record": values})
+
+
+def _same(current: Any, expected: Any) -> bool:
+    """Whether a field still has the value read before: as text, since an agent
+    may write `3` for `3.0` or a number as a string."""
+    if current in ("", None) and expected in ("", None):
+        return True
+    try:
+        return float(current) == float(expected)
+    except (TypeError, ValueError):
+        return str(current).strip() == str(expected).strip()
+
+
+def update_problem(changes: Any, expected: Any) -> str | None:
+    """What is wrong with an update's arguments, before anything is asked or read."""
+    if not isinstance(changes, dict) or not changes:
+        return "nothing to change: give `changes` as field: new value"
+    if not isinstance(expected, dict):
+        return "give `expected`: the value each field has now (read it first)"
+    missing = [f for f in changes if f not in expected]
+    if missing:
+        return f"read these first and give their values in `expected`: {', '.join(missing)}"
+    return None
+
+
+def preflight(tool: str, arguments: dict[str, Any], settings: dict[str, Any]) -> dict[str, str]:
+    """Asked before a human is: refuse what cannot go through, word the rest as
+    old and new values. Runs without a sign-in, so it reads nothing in Maconomy;
+    the tool checks the old values before it writes."""
+    if tool != "maconomy_update":
+        return {"ask": f"Run {tool}?"}
+    container = arguments.get("container")
+    if settings.get("read_only") or container not in set(settings.get("writable") or []):
+        return {"deny": f"{container} cannot be changed with this connector"}
+    problem = update_problem(arguments.get("changes"), arguments.get("expected"))
+    if problem:
+        return {"deny": problem}
+    key = arguments.get("key")
+    named = ", ".join(f"{k} {v}" for k, v in key.items()) if isinstance(key, dict) else str(key)
+    lines = [
+        f"- {field}: {_shown(arguments['expected'][field])} -> {_shown(value)}"
+        for field, value in arguments["changes"].items()
+    ]
+    return {"ask": f"Change {container} {named} in Maconomy?\n" + "\n".join(lines)}
+
+
+def _shown(value: Any) -> str:
+    return "(empty)" if value in ("", None) else json.dumps(value, ensure_ascii=False)
+
 
 TOOLS = [
     "maconomy_me",
@@ -428,13 +550,14 @@ TOOLS = [
     "maconomy_search",
     "maconomy_get",
 ]
+WRITING = ["maconomy_update"]
 
 
-def server(tools: Tools) -> Any:
+def server(tools: Tools, settings: dict[str, Any]) -> Any:
     from mcp.server.mcpserver import MCPServer
 
     mcp = MCPServer("maconomy")
-    for name in TOOLS:
+    for name in TOOLS + ([] if settings["read_only"] else WRITING):
         mcp.tool()(getattr(tools, name))
     return mcp
 
@@ -525,6 +648,8 @@ def main() -> None:
         print(json.dumps(answer))
     elif command == ["check"]:
         print(json.dumps(asyncio.run(check(settings))))
+    elif command == ["preflight"]:
+        print(json.dumps(preflight(sys.argv[2], json.loads(sys.argv[3]), settings)))
     elif command:
         raise SystemExit(f"unknown command {sys.argv[1]}")
     else:
@@ -536,7 +661,7 @@ def main() -> None:
             maconomy = Maconomy(settings, store.get(), on_renewed=store.put)
         else:
             maconomy = Maconomy(settings, token)
-        server(Tools(maconomy, settings)).run()
+        server(Tools(maconomy, settings), settings).run()
 
 
 if __name__ == "__main__":
