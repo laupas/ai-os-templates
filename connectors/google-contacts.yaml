@@ -11,6 +11,8 @@ config:
     - https://www.googleapis.com/auth/contacts.readonly
     - https://www.googleapis.com/auth/directory.readonly
     - https://www.googleapis.com/auth/userinfo.profile
+    - openid
+    - email
     params:
       access_type: offline
       prompt: consent
@@ -20,7 +22,7 @@ shared_fallback: false
 store:
   title: Google Contacts
   category: Google
-  version: "1.0.0"
+  version: "1.0.1"
   author: ai-os templates
   license: MIT
   homepage: https://developers.google.com/workspace/guides/configure-mcp-servers

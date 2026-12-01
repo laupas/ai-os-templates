@@ -10,6 +10,9 @@ config:
     scopes:
     - https://www.googleapis.com/auth/drive.readonly
     - https://www.googleapis.com/auth/drive.file
+    - openid
+    - email
+    - profile
     params:
       access_type: offline
       prompt: consent
@@ -19,7 +22,7 @@ shared_fallback: false
 store:
   title: Google Drive
   category: Google
-  version: "1.0.0"
+  version: "1.0.1"
   author: ai-os templates
   license: MIT
   homepage: https://developers.google.com/workspace/guides/configure-mcp-servers

@@ -12,6 +12,9 @@ config:
     - https://www.googleapis.com/auth/calendar.events.freebusy
     - https://www.googleapis.com/auth/calendar.events.readonly
     - https://www.googleapis.com/auth/calendar.events
+    - openid
+    - email
+    - profile
     params:
       access_type: offline
       prompt: consent
@@ -21,7 +24,7 @@ shared_fallback: false
 store:
   title: Google Calendar
   category: Google
-  version: "1.0.0"
+  version: "1.0.1"
   author: ai-os templates
   license: MIT
   homepage: https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server
