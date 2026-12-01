@@ -1,0 +1,335 @@
+"""The connector's own tests, against a fake Maconomy. Run them with ai-os's Python, in
+the ai-os clone: `uv run pytest <config>/code/maconomy/tests`."""
+
+import asyncio
+import base64
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+SERVER = Path(__file__).parents[1] / "server.py"
+sys.path.insert(0, str(SERVER.parent))
+
+import server as maconomy  # noqa: E402
+
+PROVIDER = {
+    "authorizationEndpoint": "https://login.example/tenant/oauth2/authorize",
+    "clientID": "maconomy-client",
+    "redirectURI": "http://localhost/",
+}
+CONTAINERS = [
+    {"name": "jobs", "search_fields": ["jobnumber", "jobname"], "list_fields": ["jobnumber"]},
+    {"name": "timesheets"},
+]
+SPECS = {
+    "jobs": {
+        "filter": {"jobnumber": {"type": "string", "key": True}, "jobname": {"type": "string"}},
+        "card": {
+            "jobnumber": {"type": "string", "key": True, "title": "Job"},
+            "jobname": {"type": "string", "title": "Name", "mandatory": True},
+            "budget": {"type": "amount"},
+        },
+    },
+    "timesheets": {
+        "filter": {"employeenumber": {"key": True}, "periodstart": {"key": True}},
+        "card": {"employeenumber": {"key": True}, "periodstart": {"key": True}},
+        "table": {"instancekey": {"key": True}, "hours": {"type": "real"}},
+    },
+    "api_currentemployee": {
+        "card": {"employeenumber": {"key": True}, "name1": {}, "salary": {}},
+    },
+}
+
+
+class FakeMaconomy:
+    """Records each request and answers like Maconomy: specifications, a filter,
+    instances that load a record, the log-in."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict] = []
+        self.answers: dict[str, tuple[int, dict, dict]] = {}
+        self.records: dict[str, dict] = {}
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", self._handle)
+        self.server = TestServer(app)
+
+    async def _handle(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else None
+        path = request.rel_url.raw_path
+        key = f"{request.method} {path}"
+        self.requests.append(
+            {
+                "key": key,
+                "body": body,
+                "auth": request.headers.get("Authorization"),
+                "mode": request.headers.get("Maconomy-Authentication"),
+                "accept": request.headers.get("Accept"),
+                "concurrency": request.headers.get("Maconomy-Concurrency-Control"),
+            }
+        )
+        if key in self.answers:
+            status, answer, headers = self.answers[key]
+            return web.json_response(answer, status=status, headers=headers)
+        if key == "GET /api/auth/inst":
+            return web.json_response(
+                {"authentication": {"schemes": {"x-oidc-code": {}}, "openIDProviders": [PROVIDER]}}
+            )
+        if key == "GET /api/auth/inst/login":
+            auth = request.headers.get("Authorization", "")
+            if auth.startswith("X-OIDC-Code "):
+                grant = base64.b64decode(auth.split(" ", 1)[1]).decode()
+                if grant == "<https://ai-os.example/api/oauth/callback>:good":
+                    return web.Response(status=204, headers={"Maconomy-Reconnect": "session-1"})
+            if auth == "X-Reconnect session-1":
+                return web.Response(status=204, headers={"Maconomy-Reconnect": "session-2"})
+            return web.json_response({"errorMessage": "Domain login failed"}, status=401)
+        parts = path.split("/")  # '', api, containers, inst, <container>, ...
+        container = parts[4] if len(parts) > 4 else ""
+        if parts[5:] == ["specification"]:
+            panes = {p: {"fields": f} for p, f in SPECS[container].items()}
+            return web.json_response({"panes": panes})
+        if request.method == "POST" and parts[5:] == ["instances"]:
+            return web.json_response(
+                {"meta": {"containerName": container, "containerInstanceId": "inst-1"}},
+                headers={"Maconomy-Concurrency-Control": '"cc-1"'},
+            )
+        if request.method == "POST" and parts[5:7] == ["instances", "inst-1"]:
+            record = self.records.get(parts[7] if len(parts) > 7 else "")
+            if record is None:
+                return web.json_response({"errorMessage": "No such record"}, status=404)
+            return web.json_response({"panes": record})
+        if request.method == "DELETE":
+            return web.json_response({})
+        return web.json_response({"errorMessage": f"no fake for {key}"}, status=404)
+
+    def settings(self, **more: object) -> dict:
+        return (
+            maconomy.DEFAULTS
+            | {
+                "base_url": str(self.server.make_url("/api")),
+                "shortname": "inst",
+                "containers": CONTAINERS,
+                "max_rows": 3,
+            }
+            | more
+        )
+
+    def sent(self, start: str) -> list[dict]:
+        return [r for r in self.requests if r["key"].startswith(start)]
+
+
+@pytest.fixture
+async def fake():  # type: ignore[no-untyped-def]
+    server = FakeMaconomy()
+    await server.server.start_server()
+    yield server
+    await server.server.close()
+
+
+def _tools(fake: FakeMaconomy, token: str | None = "session-1") -> maconomy.Tools:
+    settings = fake.settings()
+    return maconomy.Tools(maconomy.Maconomy(settings, token), settings)
+
+
+async def test_sign_in_names_maconomys_own_provider_without_pkce(fake) -> None:
+    answer = await maconomy.sign_in("start", {"redirect_uri": "x"}, fake.settings())
+    assert answer["authorization_endpoint"] == PROVIDER["authorizationEndpoint"]
+    assert answer["client_id"] == "maconomy-client" and answer["pkce"] is False
+    assert answer["scopes"] == ["openid"] and answer["params"] == {"response_mode": "query"}
+
+
+async def test_maconomy_redeems_the_code_and_renews_the_session(fake) -> None:
+    asked = {"code": "good", "redirect_uri": "https://ai-os.example/api/oauth/callback"}
+    signed = await maconomy.sign_in("finish", asked, fake.settings(session_minutes=30))
+    assert signed == {"access_token": "session-1", "refresh_token": "session-1", "expires_in": 1800}
+    assert fake.requests[-1]["mode"] == "X-Reconnect"
+    renewed = await maconomy.sign_in("refresh", {"refresh_token": "session-1"}, fake.settings())
+    assert renewed["access_token"] == "session-2"
+
+
+async def test_a_refused_code_says_why_and_never_shows_the_code(fake) -> None:
+    asked = {"code": "secret-code", "redirect_uri": "https://ai-os.example/api/oauth/callback"}
+    with pytest.raises(maconomy.MaconomyError) as refused:
+        await maconomy.sign_in("finish", asked, fake.settings())
+    assert "Domain login failed" in str(refused.value)
+    assert "secret-code" not in str(refused.value)
+
+
+async def _run(settings: dict, *args: str, stdin: str) -> tuple[int, str, str]:
+    """The server as ai-os starts it for a sign-in step; asynchronous, so the fake
+    Maconomy in this event loop can answer it."""
+    env = {"PATH": os.environ["PATH"], "AIOS_CONNECTOR_SETTINGS": json.dumps(settings)}
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        str(SERVER),
+        *args,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=env,
+    )
+    out, err = await asyncio.wait_for(process.communicate(stdin.encode()), 30)
+    return process.returncode or 0, out.decode(), err.decode()
+
+
+async def test_the_sign_in_steps_read_stdin_and_print_one_line(fake) -> None:
+    code, out, err = await _run(
+        fake.settings(), "sign-in", "refresh", stdin=json.dumps({"refresh_token": "session-1"})
+    )
+    assert code == 0, err
+    assert json.loads(out.strip().splitlines()[-1])["access_token"] == "session-2"
+    code, _, err = await _run(
+        fake.settings(), "sign-in", "refresh", stdin=json.dumps({"refresh_token": "expired"})
+    )
+    assert code != 0 and "Domain login failed" in err and "expired" not in err
+
+
+async def test_a_plain_text_search_looks_in_the_search_fields_and_pages(fake) -> None:
+    rows = [{"data": {"jobnumber": str(n), "jobname": f"Job {n}", "empty": ""}} for n in range(3)]
+    fake.answers["POST /api/containers/inst/jobs/filter"] = (
+        200,
+        {"panes": {"filter": {"records": rows}}},
+        {},
+    )
+    answer = json.loads(
+        await _tools(fake).maconomy_search(
+            "jobs", text="O'Brien", restriction="jobstatus = 1", order_by=["-jobnumber"], limit=50
+        )
+    )
+    sent = fake.requests[-1]
+    assert sent["auth"] == "X-Reconnect session-1"
+    assert "containers+json" in sent["accept"] and "version=9.0" in sent["accept"]
+    assert sent["body"] == {
+        "fields": ["jobnumber"],
+        "limit": 3,  # capped at max_rows
+        "offset": 0,
+        "restriction": (
+            "(jobnumber like '*O''Brien*' or jobname like '*O''Brien*') and (jobstatus = 1)"
+        ),
+        "orderBy": [{"field": "jobnumber", "ascending": False}],
+    }
+    assert answer["count"] == 3 and answer["next_offset"] == 3
+    assert answer["rows"][0] == {"jobnumber": "0", "jobname": "Job 0"}  # empty fields dropped
+
+
+async def test_without_list_fields_a_search_shows_the_key_fields(fake) -> None:
+    fake.answers["POST /api/containers/inst/timesheets/filter"] = (200, {"panes": {}}, {})
+    await _tools(fake).maconomy_search("timesheets")
+    assert fake.requests[-1]["body"]["fields"] == ["employeenumber", "periodstart"]
+
+
+async def test_a_record_is_loaded_through_an_instance_and_the_instance_closed(fake) -> None:
+    card = {"jobnumber": "10042", "jobname": "Digital Office", "budget": None}
+    fake.records["data;jobnumber=10042"] = {"card": {"records": [{"data": card}]}}
+    answer = json.loads(await _tools(fake).maconomy_get("jobs", "10042"))
+    assert answer == {"card": {"jobnumber": "10042", "jobname": "Digital Office"}}
+    opened, loaded, closed = (
+        fake.sent("POST /api/containers/inst/jobs/instances")[0],
+        fake.sent("POST /api/containers/inst/jobs/instances/inst-1/data")[0],
+        fake.sent("DELETE /api/containers/inst/jobs/instances/inst-1")[0],
+    )
+    # Maconomy returns only the fields an instance names: every card field, by default.
+    assert opened["body"] == {"panes": {"card": {"fields": ["jobnumber", "jobname", "budget"]}}}
+    assert loaded["concurrency"] == '"cc-1"' and loaded["body"] == {}
+    assert closed["concurrency"] is None  # Maconomy refuses one on a delete
+
+
+async def test_a_record_with_several_keys_and_its_lines(fake) -> None:
+    lines = [{"data": {"hours": n}} for n in range(5)]
+    fake.records["data;employeenumber=7;periodstart=2026-11-30"] = {
+        "card": {"records": [{"data": {"employeenumber": "7"}}]},
+        "table": {"records": lines},
+    }
+    tools = _tools(fake)
+    sheet = json.loads(
+        await tools.maconomy_get(
+            "timesheets", {"employeenumber": "7", "periodstart": "2026-11-30"}, ["card", "table"]
+        )
+    )
+    assert len(sheet["table"]) == 3 and sheet["table_cut_off_at"] == 3
+    with pytest.raises(maconomy.MaconomyError, match="missing"):
+        await tools.maconomy_get("timesheets", "7")
+    with pytest.raises(maconomy.MaconomyError, match="no pane 'lines'"):
+        await tools.maconomy_get("jobs", "1", ["lines"])
+
+
+async def test_the_instance_is_closed_even_when_the_record_is_missing(fake) -> None:
+    with pytest.raises(maconomy.MaconomyError, match="No such record"):
+        await _tools(fake).maconomy_get("jobs", "404")
+    assert fake.sent("DELETE /api/containers/inst/jobs/instances/inst-1")
+
+
+async def test_me_is_the_signed_in_employee_in_a_few_fields(fake) -> None:
+    me = {"employeenumber": "1234", "name1": "Ada Lovelace", "salary": 1}
+    fake.records["data;any"] = {"card": {"records": [{"data": me}]}}
+    answer = json.loads(await _tools(fake).maconomy_me())
+    assert answer == {"employeenumber": "1234", "name1": "Ada Lovelace"}
+    opened = fake.sent("POST /api/containers/inst/api_currentemployee/instances")[0]
+    assert opened["body"] == {"panes": {"card": {"fields": ["employeenumber", "name1"]}}}
+
+
+async def test_describe_names_keys_types_and_titles(fake) -> None:
+    described = json.loads(await _tools(fake).maconomy_describe("jobs", "card"))
+    assert described == {
+        "card": {
+            "jobnumber": {"type": "string", "key": True, "title": "Job"},
+            "jobname": {"type": "string", "title": "Name", "mandatory": True},
+            "budget": {"type": "amount"},
+        }
+    }
+
+
+async def test_only_configured_containers_are_read(fake) -> None:
+    with pytest.raises(maconomy.MaconomyError, match="jobs, timesheets"):
+        await _tools(fake).maconomy_search("employees", text="x")
+    with pytest.raises(maconomy.MaconomyError, match="not configured"):
+        await _tools(fake).maconomy_get("employees", "1")
+    assert fake.requests == []
+
+
+async def test_maconomys_own_words_reach_the_agent(fake) -> None:
+    fake.answers["POST /api/containers/inst/jobs/filter"] = (
+        400,
+        {"errorMessage": "Unknown field 'jobnam'"},
+        {},
+    )
+    with pytest.raises(maconomy.MaconomyError, match="Unknown field 'jobnam'"):
+        await _tools(fake).maconomy_search("jobs", restriction="jobnam = 'x'")
+    fake.answers["POST /api/containers/inst/jobs/filter"] = (401, {}, {})
+    with pytest.raises(maconomy.MaconomyError, match="sign in again"):
+        await _tools(fake).maconomy_search("jobs")
+    with pytest.raises(maconomy.MaconomyError, match="not signed in"):
+        await _tools(fake, token=None).maconomy_search("jobs")
+
+
+async def test_a_new_session_token_is_handed_on_outside_ai_os(fake) -> None:
+    fake.answers["POST /api/containers/inst/jobs/filter"] = (
+        200,
+        {"panes": {"filter": {"records": []}}},
+        {"Maconomy-Reconnect": "session-9"},
+    )
+    seen: list[str] = []
+    settings = fake.settings()
+    client = maconomy.Maconomy(settings, "session-1", on_renewed=seen.append)
+    await maconomy.Tools(client, settings).maconomy_search("jobs")
+    assert seen == ["session-9"] and client.token == "session-9"
+
+
+async def test_check_says_whether_microsoft_sign_in_is_offered(fake) -> None:
+    assert (await maconomy.check(fake.settings()))["ok"] is True
+    assert (await maconomy.check(fake.settings(base_url="http://example.com")))["ok"] is False
+
+
+def test_only_reading_tools_are_offered() -> None:
+    assert maconomy.TOOLS == [
+        "maconomy_me",
+        "maconomy_containers",
+        "maconomy_describe",
+        "maconomy_search",
+        "maconomy_get",
+    ]

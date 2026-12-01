@@ -1,0 +1,510 @@
+"""Maconomy: Deltek Maconomy (ERP) through its RESTful API, as the signed-in user.
+
+ai-os starts it in these ways:
+
+- `server.py`: an MCP session over stdio, for a turn. AIOS_ACCESS_TOKEN is the
+  user's Maconomy session (a reconnect token), sent as `Authorization: X-Reconnect`.
+  The server keeps nothing.
+- `server.py sign-in start|finish|refresh`, JSON on stdin: Maconomy redeems the
+  Microsoft code itself, so ai-os asks the server where to sign in, to log in with
+  the code, and to renew the session. ai-os keeps the token.
+- `server.py check`: whether the address and installation answer and offer
+  Microsoft sign-in. Needs no sign-in.
+
+Outside ai-os (Claude Code, Claude Desktop) it reads its settings from a JSON file
+named by MACONOMY_SETTINGS, and its session from `local_login.py` (see README).
+
+Codes, tokens and passwords are never printed, logged or put in an error.
+"""
+
+import base64
+import contextlib
+import json
+import os
+import sys
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import quote
+
+import aiohttp
+
+try:
+    from mcp.server.mcpserver.exceptions import ToolError
+except ImportError:  # local_login.py and checklist.py need only aiohttp
+    ToolError = Exception  # type: ignore[misc,assignment]
+
+DEFAULTS: dict[str, Any] = {
+    "base_url": "",
+    "shortname": "",
+    "api_version": "9.0",
+    "containers": [],
+    "max_rows": 200,
+    "me_container": "api_currentemployee",
+    "session_minutes": 20,
+}
+AUTH_TYPE = "application/vnd.deltek.maconomy.authentication+json; charset=utf-8; version=3.0"
+TIMEOUT = aiohttp.ClientTimeout(total=60)
+
+
+def load_settings() -> dict[str, Any]:
+    raw = os.environ.get("AIOS_CONNECTOR_SETTINGS")
+    if raw is None and os.environ.get("MACONOMY_SETTINGS"):
+        with open(os.environ["MACONOMY_SETTINGS"], encoding="utf-8") as f:
+            raw = f.read()
+    return DEFAULTS | json.loads(raw or "{}")
+
+
+class MaconomyError(ToolError):
+    """What Maconomy refused, in words an agent can pass on. A ToolError, or the MCP
+    server keeps the words to itself and the agent sees only that the tool failed."""
+
+
+class Maconomy:
+    """Calls the Maconomy RESTful API of one installation."""
+
+    def __init__(
+        self,
+        settings: dict[str, Any],
+        token: str | None,
+        on_renewed: Callable[[str], None] | None = None,
+    ) -> None:
+        self.base = str(settings["base_url"]).rstrip("/")
+        self.shortname = str(settings["shortname"])
+        self.containers_type = (
+            "application/vnd.deltek.maconomy.containers+json; charset=utf-8; "
+            f"version={settings['api_version']}"
+        )
+        self.token = token
+        self._on_renewed = on_renewed
+        """Told of a new session token Maconomy sends back (`Maconomy-Reconnect`).
+        Only outside ai-os, which renews the session itself."""
+        local = self.base.startswith(("http://127.0.0.1:", "http://localhost:"))
+        if not (self.base.startswith("https://") or local) or not self.shortname:
+            raise MaconomyError("the connector has no https API address or installation set")
+
+    @property
+    def auth_url(self) -> str:
+        return f"{self.base}/auth/{quote(self.shortname, safe='')}"
+
+    def containers_url(self, container: str) -> str:
+        shortname, name = quote(self.shortname, safe=""), quote(container, safe="")
+        return f"{self.base}/containers/{shortname}/{name}"
+
+    async def auth_info(self) -> dict[str, Any]:
+        """The installation's authentication resource; needs no sign-in."""
+        status, _, data = await self._request("GET", self.auth_url, {"Accept": AUTH_TYPE})
+        if status != 200 or not isinstance(data, dict):
+            raise MaconomyError(f"{self.auth_url} answered {status}: {_message(data)}")
+        return data.get("authentication") or {}
+
+    async def login(self, authorization: str) -> str:
+        """Logs in (`X-OIDC-Code ...` or `X-Reconnect ...`) and returns the session's
+        reconnect token."""
+        headers = {
+            "Accept": AUTH_TYPE,
+            "Authorization": authorization,
+            "Maconomy-Authentication": "X-Reconnect",
+        }
+        status, response_headers, data = await self._request(
+            "GET", f"{self.auth_url}/login", headers
+        )
+        token = response_headers.get("Maconomy-Reconnect")
+        if status not in (200, 204) or not token:
+            raise MaconomyError(f"Maconomy refused the sign-in ({status}): {_message(data)}")
+        return token
+
+    async def logout(self) -> int:
+        headers = {
+            "Accept": AUTH_TYPE,
+            "Authorization": f"X-Reconnect {self.token}",
+            "Maconomy-Authentication": "X-Log-Out",
+        }
+        status, _, _ = await self._request("GET", f"{self.auth_url}/login", headers)
+        return status
+
+    async def call(
+        self, method: str, url: str, body: Any = None, extra: dict[str, str] | None = None
+    ) -> tuple[dict[str, Any], dict[str, str]]:
+        """One containers call as the signed-in user: the JSON answer and headers."""
+        if not self.token:
+            raise MaconomyError("not signed in to Maconomy: sign in on the Connectors page")
+        headers = {
+            "Accept": self.containers_type,
+            "Authorization": f"X-Reconnect {self.token}",
+            **(extra or {}),
+        }
+        if body is not None:
+            headers["Content-Type"] = self.containers_type
+        status, response_headers, data = await self._request(method, url, headers, body)
+        renewed = response_headers.get("Maconomy-Reconnect")
+        if renewed and renewed != self.token:
+            self.token = renewed
+            if self._on_renewed is not None:
+                self._on_renewed(renewed)
+        if status == 401:
+            raise MaconomyError(
+                "the Maconomy session has ended (401): sign in again on the Connectors page"
+            )
+        if status >= 400:
+            raise MaconomyError(f"Maconomy answered {status}: {_message(data)}")
+        return (data if isinstance(data, dict) else {}), response_headers
+
+    @staticmethod
+    async def _request(
+        method: str, url: str, headers: dict[str, str], body: Any = None
+    ) -> tuple[int, dict[str, str], Any]:
+        headers = {"Accept-Language": "en-US", **headers}
+        data = json.dumps(body).encode() if body is not None else None
+        try:
+            async with (
+                aiohttp.ClientSession(timeout=TIMEOUT) as session,
+                session.request(method, url, data=data, headers=headers) as response,
+            ):
+                raw = await response.read()
+                status, response_headers = response.status, dict(response.headers)
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise MaconomyError(f"Maconomy could not be reached: {exc}") from exc
+        text = raw.decode("utf-8", errors="replace")
+        try:
+            parsed: Any = json.loads(text) if text.strip() else None
+        except json.JSONDecodeError:
+            parsed = text[:300]
+        return status, response_headers, parsed
+
+
+def _message(data: Any) -> str:
+    """Maconomy's own words for an error (`errorMessage`), or the start of the body."""
+    if isinstance(data, dict):
+        return str(data.get("errorMessage") or json.dumps(data)[:300])
+    return str(data or "")[:300]
+
+
+def _quoted(value: str) -> str:
+    """A string literal in a Maconomy restriction."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _compact(data: dict[str, Any]) -> dict[str, Any]:
+    """A record without its empty fields: a card has hundreds."""
+    return {k: v for k, v in data.items() if v not in ("", None)}
+
+
+def _only(data: dict[str, Any], fields: list[str]) -> dict[str, Any]:
+    """The fields asked for and no others, whatever Maconomy sent along."""
+    wanted = set(fields)
+    return {k: v for k, v in data.items() if k in wanted}
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+ME_FIELDS = [
+    "employeenumber",
+    "name1",
+    "firstname",
+    "lastname",
+    "electronicmailaddress",
+    "companynumber",
+    "companyname1var",
+    "departmentnumber",
+]
+"""What `maconomy_me` shows of the signed-in employee, as far as the container has it."""
+
+
+class Tools:
+    """The tools an agent sees. Every one reads; nothing is changed in Maconomy.
+
+    One record is read the way Maconomy's web client does: an instance of the
+    container is opened naming the fields wanted (it returns only those), the record
+    is loaded into it with the instance's `Maconomy-Concurrency-Control` value, and
+    the instance is closed again. Key fields come from the specification."""
+
+    def __init__(self, maconomy: Maconomy, settings: dict[str, Any]) -> None:
+        self._maconomy = maconomy
+        self._containers = {c["name"]: c for c in settings["containers"] if c.get("name")}
+        self._max_rows = int(settings["max_rows"])
+        self._me = str(settings["me_container"])
+        self._specs: dict[str, dict[str, dict[str, dict]]] = {}
+
+    def _container(self, name: str) -> dict[str, Any]:
+        found = self._containers.get(name)
+        if found is None:
+            allowed = ", ".join(sorted(self._containers)) or "none"
+            raise MaconomyError(f"container {name!r} is not configured; these are: {allowed}")
+        return found
+
+    async def _spec(self, container: str) -> dict[str, dict[str, dict]]:
+        """Pane name to field name to the field's description, from Maconomy."""
+        if container not in self._specs:
+            url = self._maconomy.containers_url(container) + "/specification"
+            spec, _ = await self._maconomy.call("GET", url)
+            panes = spec.get("panes") if isinstance(spec.get("panes"), dict) else {}
+            self._specs[container] = {
+                name: dict(pane.get("fields") or {})
+                for name, pane in panes.items()
+                if isinstance(pane, dict)
+            }
+        return self._specs[container]
+
+    async def _keys(self, container: str) -> list[str]:
+        spec = await self._spec(container)
+        pane = spec.get("card") or spec.get("filter") or {}
+        return [n for n, meta in pane.items() if isinstance(meta, dict) and meta.get("key")]
+
+    async def _read(self, container: str, path: str, panes: dict[str, list[str]]) -> dict:
+        """Loads one record (`;key=value…`, or `;any`) through a short-lived instance."""
+        url = self._maconomy.containers_url(container)
+        body = {"panes": {pane: {"fields": fields} for pane, fields in panes.items()}}
+        instance, headers = await self._maconomy.call("POST", url + "/instances", body)
+        instance_id = (instance.get("meta") or {}).get("containerInstanceId")
+        if not instance_id:
+            raise MaconomyError(f"Maconomy opened no instance of {container}")
+        concurrency = headers.get("Maconomy-Concurrency-Control")
+        try:
+            data, _ = await self._maconomy.call(
+                "POST",
+                f"{url}/instances/{instance_id}/data{path}",
+                {},
+                {"Maconomy-Concurrency-Control": concurrency} if concurrency else None,
+            )
+        finally:
+            with contextlib.suppress(MaconomyError):  # it times out on its own anyway
+                await self._maconomy.call("DELETE", f"{url}/instances/{instance_id}")
+        return data.get("panes") or {}
+
+    async def maconomy_containers(self) -> str:
+        """The Maconomy containers you may read, with their key fields (which name
+        one record), the fields a plain-text search looks in, and the fields a
+        result list shows. Start here."""
+        return _json(
+            [
+                {
+                    "name": c["name"],
+                    "label": c.get("label") or c["name"],
+                    "keys": await self._keys(c["name"]),
+                    "search_fields": c.get("search_fields") or [],
+                    "list_fields": c.get("list_fields") or [],
+                }
+                for c in self._containers.values()
+            ]
+        )
+
+    async def maconomy_describe(self, container: str, pane: str | None = None) -> str:
+        """The panes of a container (card: the record, table: its lines, filter:
+        the search list) and their fields: type, title, whether it is a key and
+        whether it is mandatory. Use it to learn real field names before you write a
+        restriction or ask for fields; a pane has hundreds, so name the pane."""
+        self._container(container)
+        described = {}
+        for name, fields in (await self._spec(container)).items():
+            if pane and name != pane:
+                continue
+            described[name] = {
+                field: {
+                    k: v
+                    for k, v in (meta if isinstance(meta, dict) else {}).items()
+                    if k in ("type", "title", "key", "mandatory", "enumType")
+                    and v not in (None, False)
+                }
+                for field, meta in fields.items()
+            }
+        if pane and not described:
+            raise MaconomyError(f"{container} has no pane {pane!r}")
+        return _json(described)
+
+    async def maconomy_search(
+        self,
+        container: str,
+        text: str | None = None,
+        restriction: str | None = None,
+        fields: list[str] | None = None,
+        order_by: list[str] | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> str:
+        """Searches a container and returns matching rows.
+
+        `text` looks for the words in the container's search fields (any part).
+        `restriction` is Maconomy's own filter expression for anything precise,
+        e.g. `jobnumber = '10042'`, `jobname like '*Digital Office*'` (`*` is any
+        text), `periodstart >= date(2026,11,1)`; combine with `and`, `or`,
+        brackets. Both together must hold. `fields` defaults to the container's
+        list fields; `order_by` names fields, `-` in front for descending. When
+        there may be more, the answer has `next_offset` to pass back as `offset`."""
+        config = self._container(container)
+        parts = []
+        if text:
+            searched = config.get("search_fields") or await self._keys(container)
+            if not searched:
+                raise MaconomyError(f"{container} has no search fields; use a restriction")
+            pattern = _quoted(f"*{text.strip()}*")
+            parts.append("(" + " or ".join(f"{f} like {pattern}" for f in searched) + ")")
+        if restriction:
+            parts.append(f"({restriction})")
+        size = max(1, min(limit or self._max_rows, self._max_rows))
+        body: dict[str, Any] = {
+            "fields": fields or config.get("list_fields") or await self._keys(container),
+            "limit": size,
+            "offset": max(0, offset),
+        }
+        if parts:
+            body["restriction"] = " and ".join(parts)
+        if order_by:
+            body["orderBy"] = [
+                {"field": f.lstrip("-"), **({"ascending": False} if f.startswith("-") else {})}
+                for f in order_by
+            ]
+        url = self._maconomy.containers_url(container) + "/filter"
+        data, _ = await self._maconomy.call("POST", url, body)
+        records = ((data.get("panes") or {}).get("filter") or {}).get("records") or []
+        rows = [_compact(r.get("data") or {}) for r in records]
+        answer: dict[str, Any] = {"rows": rows, "count": len(rows)}
+        if len(rows) == size:
+            answer["next_offset"] = max(0, offset) + size
+        return _json(answer)
+
+    async def maconomy_get(
+        self,
+        container: str,
+        key: dict[str, str] | str,
+        panes: list[str] | None = None,
+        fields: list[str] | None = None,
+    ) -> str:
+        """One record, by its key: a value when the container has one key field,
+        else an object of all key fields (see maconomy_containers). `panes`
+        defaults to ["card"]; add "table" for its lines (a timesheet's or expense
+        sheet's rows). `fields` limits the card to those fields; without it you get
+        every field that has a value."""
+        self._container(container)
+        names = await self._keys(container)
+        values = key if isinstance(key, dict) else dict(zip(names[:1], [key], strict=False))
+        missing = [n for n in names if n not in values]
+        if not values or missing:
+            raise MaconomyError(f"{container} is named by {', '.join(names)}; missing: {missing}")
+        spec = await self._spec(container)
+        wanted = panes or ["card"]
+        unknown = [p for p in wanted if p not in spec]
+        if unknown:
+            raise MaconomyError(f"{container} has no pane {unknown[0]!r}; it has {sorted(spec)}")
+        asked = {p: list(fields or spec[p]) if p == "card" else list(spec[p]) for p in wanted}
+        path = "".join(f";{quote(k, safe='')}={quote(str(v), safe='')}" for k, v in values.items())
+        found = await self._read(container, path, asked)
+        answer: dict[str, Any] = {}
+        for pane in wanted:
+            records = (found.get(pane) or {}).get("records") or []
+            rows = [_only(_compact(r.get("data") or {}), asked[pane]) for r in records]
+            if pane == "card":
+                answer[pane] = rows[0] if rows else None
+            else:
+                answer[pane] = rows[: self._max_rows]
+                if len(rows) > self._max_rows:
+                    answer[f"{pane}_cut_off_at"] = self._max_rows
+        return _json(answer)
+
+    async def maconomy_me(self) -> str:
+        """Who is signed in to Maconomy: employee number, name, email, company,
+        department. Use the employee number for "my" timesheets, expense sheets or
+        jobs."""
+        card = (await self._spec(self._me)).get("card") or {}
+        fields = [f for f in ME_FIELDS if f in card] or list(card)[:20]
+        found = await self._read(self._me, ";any", {"card": fields})
+        rows = (found.get("card") or {}).get("records") or []
+        return _json(_only(_compact(rows[0].get("data") or {}), fields) if rows else None)
+
+
+TOOLS = [
+    "maconomy_me",
+    "maconomy_containers",
+    "maconomy_describe",
+    "maconomy_search",
+    "maconomy_get",
+]
+
+
+def server(tools: Tools) -> Any:
+    from mcp.server.mcpserver import MCPServer
+
+    mcp = MCPServer("maconomy")
+    for name in TOOLS:
+        mcp.tool()(getattr(tools, name))
+    return mcp
+
+
+# ---- sign-in, asked by ai-os ------------------------------------------------
+
+
+def oidc_authorization(redirect_uri: str, code: str) -> str:
+    """Maconomy's X-OIDC-Code: base64 of `<redirect_uri>:code`."""
+    grant = f"<{redirect_uri}>:{code}".encode()
+    return "X-OIDC-Code " + base64.b64encode(grant).decode("ascii")
+
+
+async def sign_in(step: str, asked: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+    maconomy = Maconomy(settings, None)
+    lifetime = int(settings["session_minutes"]) * 60
+    if step == "start":
+        info = await maconomy.auth_info()
+        providers = info.get("openIDProviders") or []
+        if "x-oidc-code" not in (info.get("schemes") or {}) or not providers:
+            raise MaconomyError("this installation offers no OpenID (Microsoft) sign-in")
+        provider = providers[0]
+        return {
+            "authorization_endpoint": provider["authorizationEndpoint"],
+            "client_id": provider["clientID"],
+            "scopes": ["openid"],
+            "params": {"response_mode": "query"},
+            "pkce": False,  # Maconomy redeems the code and sends no verifier
+        }
+    if step == "finish":
+        token = await maconomy.login(oidc_authorization(asked["redirect_uri"], asked["code"]))
+    elif step == "refresh":
+        token = await maconomy.login(f"X-Reconnect {asked['refresh_token']}")
+    else:
+        raise MaconomyError(f"unknown sign-in step {step}")
+    return {"access_token": token, "refresh_token": token, "expires_in": lifetime}
+
+
+async def check(settings: dict[str, Any]) -> dict[str, Any]:
+    try:
+        info = await Maconomy(settings, None).auth_info()
+    except MaconomyError as exc:
+        return {"ok": False, "detail": str(exc)}
+    schemes = sorted((info.get("schemes") or {}).keys())
+    if "x-oidc-code" not in schemes or not info.get("openIDProviders"):
+        return {"ok": False, "detail": f"no Microsoft sign-in offered; schemes: {schemes}"}
+    names = ", ".join(c.get("name", "?") for c in settings["containers"]) or "none"
+    detail = f"Maconomy answers and offers Microsoft sign-in; containers: {names}"
+    return {"ok": True, "detail": detail}
+
+
+def main() -> None:
+    import asyncio
+
+    settings = load_settings()
+    command = sys.argv[1:2]
+    if command == ["sign-in"]:
+        try:
+            asked = json.loads(sys.stdin.read() or "{}")
+            answer = asyncio.run(sign_in(sys.argv[2], asked, settings))
+        except MaconomyError as exc:
+            raise SystemExit(str(exc)) from None
+        print(json.dumps(answer))
+    elif command == ["check"]:
+        print(json.dumps(asyncio.run(check(settings))))
+    elif command:
+        raise SystemExit(f"unknown command {sys.argv[1]}")
+    else:
+        token = os.environ.get("AIOS_ACCESS_TOKEN")
+        if token is None and "AIOS_CONNECTOR_SETTINGS" not in os.environ:
+            import local_login
+
+            store = local_login.TokenStore(settings)
+            maconomy = Maconomy(settings, store.get(), on_renewed=store.put)
+        else:
+            maconomy = Maconomy(settings, token)
+        server(Tools(maconomy, settings)).run()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,103 @@
+# Deltek Maconomy through its RESTful API, in the account of whoever the turn is
+# for. Maconomy redeems the Microsoft sign-in code itself (X-OIDC-Code) and answers
+# with a session token, so the connector signs its users in itself: ai-os sends the
+# browser, keeps the token per user and renews it; the server only talks to
+# Maconomy (`server.py sign-in start|finish|refresh`).
+description: >-
+  Deltek Maconomy (ERP) of the signed-in user, through the Maconomy RESTful API:
+  search and read jobs, customers, timesheets and expense sheets, or any other
+  container an administrator lists. Read only; each user sees what they see in
+  Maconomy.
+
+sign_in: true
+check: true
+
+settings:
+  type: object
+  properties:
+    base_url:
+      type: string
+      title: API address
+      default: ""
+      x-locked: true
+      x-order: 1
+      x-group: Maconomy
+      description: >-
+        The RESTful API root, e.g. https://<company>maconomy.deltekenterprise.com/maconomy-api
+    shortname:
+      type: string
+      title: Installation
+      default: ""
+      x-locked: true
+      x-order: 2
+      x-group: Maconomy
+      description: The installation's short name, as in /auth/<shortname> (the web client's config.js names it).
+    api_version:
+      type: string
+      title: Containers API version
+      default: "9.0"
+      x-locked: true
+      x-order: 3
+      x-group: Maconomy
+      description: The version in the containers content type (Maconomy 23 SP101 answers 9.0).
+    containers:
+      type: array
+      title: Containers
+      x-locked: true
+      x-order: 4
+      x-group: Data
+      description: >-
+        What agents may read, and nothing else. `search_fields` are searched by
+        plain text; `list_fields` are shown in a result list. Key fields come from
+        Maconomy. `GET <API address>/containers/<installation>` lists every name.
+      items:
+        type: object
+        properties:
+          name: {type: string, title: Container}
+          label: {type: string, title: Label}
+          search_fields: {type: array, title: Searched fields, items: {type: string}}
+          list_fields: {type: array, title: Listed fields, items: {type: string}}
+      default:
+        - name: jobs
+          label: Jobs (projects)
+          search_fields: [jobnumber, jobname]
+          list_fields: [jobnumber, jobname, customernumber]
+        - name: customercard
+          label: Customers
+          search_fields: [customernumber, name1]
+          list_fields: [customernumber, name1]
+        - name: timesheets
+          label: Timesheets (one per employee and week)
+          search_fields: [employeenumber]
+          list_fields: [employeenumber, periodstart]
+        - name: expensesheets
+          label: Expense sheets
+          search_fields: [expensesheetnumber, description]
+          list_fields: [expensesheetnumber, employeenumber, description]
+    max_rows:
+      type: integer
+      title: Most rows per answer
+      default: 200
+      minimum: 1
+      maximum: 1000
+      x-locked: true
+      x-group: Data
+      description: A search or a table pane is cut off here; a search says where to go on.
+    me_container:
+      type: string
+      title: Signed-in employee
+      default: api_currentemployee
+      x-locked: true
+      x-group: Data
+      description: The container whose card is the signed-in employee (read with `;any`).
+    session_minutes:
+      type: integer
+      title: Session renewal
+      default: 20
+      minimum: 10
+      maximum: 240
+      x-unit: minutes
+      x-group: Sign-in
+      description: >-
+        How long ai-os treats a Maconomy session as fresh; it renews it about ten
+        minutes before, which also keeps it from timing out while nobody uses it.
