@@ -14,7 +14,7 @@ User or Groups Administrator changes them. The server stores nothing.
 | file | what |
 |---|---|
 | `connector.yaml` | the manifest: approvals for every change, settings (`read_only`, limits) |
-| `server.py` | the MCP server: 14 tools that read, 8 that change |
+| `server.py` | the MCP server: 15 tools that read, 12 that change |
 | `tests/` | its tests, against a fake Graph |
 
 ## Tools
@@ -26,16 +26,27 @@ state, manager), `user_memberships` (groups and roles, `indirect` for nested),
 methods, never secrets), `find_groups`, `list_groups` (all groups, or by kind and
 dynamic membership), `get_group` (owners, member count),
 `group_members`, `list_role_holders`, `find_apps` (secrets and certificates with the
-days left), `audit_log` (directory changes, optionally by one user).
+days left), `audit_log` (directory changes, optionally by one user),
+`list_deleted_users` (deleted in the last 30 days, with the days left).
 
-Changing, each approved by a human first: `update_user` (profile fields and
+Changing, each approved by a human first: `create_user` (cloud user with a random
+temporary password), `delete_user` (restorable for 30 days), `restore_user`,
+`reset_password` (a random temporary password, to change at the next sign-in),
+`update_user` (profile fields and
 `account_enabled`), `set_manager`, `revoke_sessions`, `create_group` (security or
 Microsoft 365, assigned membership), `update_group`, `delete_group`,
 `add_group_member` and `remove_group_member` (`as_owner` for owners). With the
 setting `read_only` (locked: only an administrator changes it) none of these is
-offered. Creating and deleting users, password resets and role assignments are left
-out on purpose: they belong in the Entra admin center, where PIM and its approvals
-apply.
+offered. Role assignments are left out on purpose: they belong in the Entra admin
+center, where PIM and its approvals apply.
+
+Temporary passwords come from Python's `secrets` (16 characters, every kind, no
+look-alikes) and are made by the server, never by the agent; the agent only sees one
+in the tool's answer, once, so it lands in the conversation and its transcript.
+Nobody deletes themselves or resets their own password here, and users synced from
+on-premises are left to Active Directory. Password resets need no extra permission:
+`User.ReadWrite.All` covers `passwordProfile`, and Graph lets it through for a User
+Administrator (or Helpdesk Administrator, for non-admins).
 
 Users are given by id, user principal name or mail address; groups by id or exact
 name. Every listing, search and log follows Graph's pages (`@odata.nextLink`, only

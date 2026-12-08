@@ -5,14 +5,18 @@
 description: >-
   Users, groups, Entra roles, sign-ins, authentication methods, app registrations and
   the audit log of the Microsoft Entra tenant, through Microsoft Graph, with the
-  signed-in user's own Entra rights: look up and list all users and groups, change
-  user profiles, block sign-in,
+  signed-in user's own Entra rights: look up and list all users and groups, create,
+  delete and restore users, reset passwords, change user profiles, block sign-in,
   sign out everywhere, set managers, create, change and delete groups, add and remove
   members and owners.
 
 # Everything that changes the tenant is approved by a human.
 approval:
   always:
+  - create_user
+  - delete_user
+  - restore_user
+  - reset_password
   - update_user
   - set_manager
   - revoke_sessions

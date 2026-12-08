@@ -442,6 +442,130 @@ async def _tools(settings: dict) -> list[str]:
         return sorted(t.name for t in (await session.list_tools()).tools)
 
 
+def test_a_temporary_password_has_every_kind_and_differs() -> None:
+    passwords = {entra._temporary_password() for _ in range(50)}
+    assert len(passwords) == 50
+    for password in passwords:
+        assert len(password) == 16
+        assert all(any(c in kind for c in password) for kind in entra.PASSWORD_SETS)
+
+
+async def test_a_user_is_created_with_a_temporary_password(graph) -> None:
+    graph.answers["POST /users"] = (201, {**ADA, "accountEnabled": True})
+    answer = json.loads(
+        await _entra(graph).create_user(
+            "Ada Muster", " ada@contoso.com ", department="IT", usage_location="CH", surname=" "
+        )
+    )
+    body = graph.requests[0]["body"]
+    password = body["passwordProfile"]["password"]
+    assert body == {
+        "accountEnabled": True,
+        "displayName": "Ada Muster",
+        "userPrincipalName": "ada@contoso.com",
+        "mailNickname": "ada",
+        "passwordProfile": {"password": password, "forceChangePasswordNextSignIn": True},
+        "department": "IT",
+        "usageLocation": "CH",
+    }
+    assert answer["temporary_password"] == password and answer["created"]["user_id"] == "u1"
+
+
+async def test_a_user_without_a_domain_is_not_created(graph) -> None:
+    with pytest.raises(entra.GraphError, match="name@domain"):
+        await _entra(graph).create_user("Ada", "ada")
+    assert graph.requests == []
+
+
+async def test_a_user_is_deleted_and_restorable(graph) -> None:
+    graph.answers["GET /users/bob@contoso.com"] = (200, BOB)
+    graph.answers["GET /me"] = (200, ADA)
+    graph.answers["DELETE /users/u2"] = (204, {})
+    answer = json.loads(await _entra(graph).delete_user("bob@contoso.com"))
+    assert answer["deleted"] == "Bob Beispiel" and answer["restorable_for_days"] == 30
+    assert graph.requests[-1]["key"] == "DELETE /users/u2"
+
+
+async def test_nobody_deletes_themselves(graph) -> None:
+    graph.answers["GET /users/u1"] = (200, ADA)
+    graph.answers["GET /me"] = (200, ADA)
+    with pytest.raises(entra.GraphError, match="signed-in user"):
+        await _entra(graph).delete_user("u1")
+    assert all(r["key"].startswith("GET") for r in graph.requests)
+
+
+async def test_a_synced_user_is_left_to_active_directory(graph) -> None:
+    graph.answers["GET /users/u2"] = (200, {**BOB, "onPremisesSyncEnabled": True})
+    for change in (_entra(graph).delete_user, _entra(graph).reset_password):
+        with pytest.raises(entra.GraphError, match="on-premises"):
+            await change("u2")
+    assert all(r["key"] == "GET /users/u2" for r in graph.requests)
+
+
+DELETED = "/directory/deletedItems/microsoft.graph.user"
+
+
+async def test_deleted_users_are_listed_newest_first(graph) -> None:
+    just = (datetime.now(UTC) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    older = (datetime.now(UTC) - timedelta(days=20, hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    graph.answers[f"GET {DELETED}"] = (
+        200,
+        {
+            "value": [
+                {**ADA, "userPrincipalName": "u1ada@contoso.com", "deletedDateTime": older},
+                {**BOB, "userPrincipalName": "u2bob@contoso.com", "deletedDateTime": just},
+            ]
+        },
+    )
+    listed = json.loads(await _entra(graph).list_deleted_users())
+    assert [r["name"] for r in listed["deleted_users"]] == ["Bob Beispiel", "Ada Muster"]
+    assert [r["days_left"] for r in listed["deleted_users"]] == [27, 9]
+    only = json.loads(await _entra(graph).list_deleted_users("ADA@"))
+    assert [r["user_id"] for r in only["deleted_users"]] == ["u1"]
+
+
+async def test_a_deleted_user_is_restored_by_address(graph) -> None:
+    graph.answers[f"GET {DELETED}"] = (
+        200,
+        {"value": [{**ADA, "userPrincipalName": "u1ada@contoso.com"}, BOB]},
+    )
+    graph.answers["POST /directory/deletedItems/u1/restore"] = (200, ADA)
+    answer = json.loads(await _entra(graph).restore_user("ada@contoso.com"))
+    assert answer["restored"]["user_id"] == "u1"
+
+
+async def test_two_deleted_users_ask_for_the_id(graph) -> None:
+    graph.answers[f"GET {DELETED}"] = (200, {"value": [ADA, {**ADA, "id": "u9"}]})
+    with pytest.raises(entra.GraphError, match="2 deleted users match"):
+        await _entra(graph).restore_user("Ada")
+
+
+async def test_a_deleted_user_is_restored_by_id_without_a_lookup(graph) -> None:
+    graph.answers[f"POST /directory/deletedItems/{GROUP_ID}/restore"] = (200, ADA)
+    await _entra(graph).restore_user(GROUP_ID)
+    assert [r["key"] for r in graph.requests] == [
+        f"POST /directory/deletedItems/{GROUP_ID}/restore"
+    ]
+
+
+async def test_a_password_is_reset_to_a_temporary_one(graph) -> None:
+    graph.answers["GET /users/bob@contoso.com"] = (200, BOB)
+    graph.answers["GET /me"] = (200, ADA)
+    graph.answers["PATCH /users/u2"] = (204, {})
+    answer = json.loads(await _entra(graph).reset_password("bob@contoso.com"))
+    sent = graph.requests[-1]["body"]["passwordProfile"]
+    assert sent == {"password": answer["temporary_password"], "forceChangePasswordNextSignIn": True}
+    assert answer["must_change_at_next_sign_in"] is True
+
+
+async def test_nobody_resets_their_own_password_here(graph) -> None:
+    graph.answers["GET /users/u1"] = (200, ADA)
+    graph.answers["GET /me"] = (200, ADA)
+    with pytest.raises(entra.GraphError, match="My Account"):
+        await _entra(graph).reset_password("u1")
+    assert all(r["key"].startswith("GET") for r in graph.requests)
+
+
 async def test_read_only_offers_only_the_tools_that_read() -> None:
     assert await _tools({"read_only": True}) == sorted(entra.READING)
     assert await _tools({}) == sorted(entra.READING + entra.WRITING)

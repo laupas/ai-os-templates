@@ -13,6 +13,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import sys
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -44,6 +45,15 @@ APP_FIELDS = (
     "id,appId,displayName,signInAudience,createdDateTime,passwordCredentials,"
     "keyCredentials,web,publisherDomain,notes"
 )
+DELETED_FIELDS = "id,displayName,userPrincipalName,mail,deletedDateTime"
+PASSWORD_SETS = (
+    "ABCDEFGHJKLMNPQRSTUVWXYZ",
+    "abcdefghijkmnopqrstuvwxyz",
+    "23456789",
+    "!#$%*+-=?@_",
+)
+"""What a temporary password is drawn from: no look-alikes (0/O, 1/l/I), and
+symbols that survive being pasted into a chat or a mail."""
 CHANGEABLE = {
     "display_name": "displayName",
     "given_name": "givenName",
@@ -181,6 +191,21 @@ def _listing(key: str, rows: list[dict], more: bool, total: int | None = None) -
     return _json(answer)
 
 
+def _temporary_password(length: int = 16) -> str:
+    """A random password with at least one of each kind (Entra wants three of
+    four), from the operating system's random source."""
+    every = "".join(PASSWORD_SETS)
+    chars = [secrets.choice(kind) for kind in PASSWORD_SETS]
+    chars += [secrets.choice(every) for _ in range(length - len(chars))]
+    secrets.SystemRandom().shuffle(chars)
+    return "".join(chars)
+
+
+def _nickname(text: str) -> str:
+    """A mail nickname: the letters, digits and . _ - of the text, at most 64."""
+    return re.sub(r"[^A-Za-z0-9._-]", "", text)[:64]
+
+
 def _quoted(value: str) -> str:
     """A value inside a quoted OData string."""
     return value.replace("'", "''")
@@ -231,6 +256,33 @@ def _group_row(g: dict) -> dict:
         "description": g.get("description"),
         "synced_from_on_premises": bool(g.get("onPremisesSyncEnabled")),
     }
+
+
+def _deleted_row(u: dict) -> dict:
+    deleted = u.get("deletedDateTime")
+    left = None
+    if deleted:
+        gone = datetime.fromisoformat(deleted) + timedelta(days=30)
+        left = max(0, (gone - datetime.now(UTC)).days)
+    return {
+        "user_id": u.get("id"),
+        "name": u.get("displayName"),
+        "upn": u.get("userPrincipalName"),
+        "mail": u.get("mail"),
+        "deleted": (deleted or "")[:16] or None,
+        "days_left": left,
+    }
+
+
+def _matches(u: dict, query: str | None) -> bool:
+    """Whether a user's name, address or user principal name contain the words. A
+    deleted user's user principal name starts with its id, so containing is enough."""
+    if not query or not query.strip():
+        return True
+    words = query.strip().lower()
+    return any(
+        words in (u.get(f) or "").lower() for f in ("displayName", "userPrincipalName", "mail")
+    )
 
 
 def _member_row(m: dict) -> dict:
@@ -610,7 +662,147 @@ class Entra:
             )
         return _listing("changes", rows, more)
 
+    async def list_deleted_users(self, query: str | None = None) -> str:
+        """Users deleted in the last 30 days, which `restore_user` can bring back,
+        newest first; with `query`, only those whose name, address or user principal
+        name contain it."""
+        items, more, _ = await self._graph.collect(
+            "/directory/deletedItems/microsoft.graph.user",
+            {"$select": DELETED_FIELDS},
+            _listed(None),
+        )
+        rows = [_deleted_row(u) for u in items if _matches(u, query)]
+        rows.sort(key=lambda r: r["deleted"] or "", reverse=True)
+        return _listing("deleted_users", rows, more)
+
     # Writing (each approved by a human; Graph also checks the user's role)
+
+    async def create_user(
+        self,
+        display_name: str,
+        user_principal_name: str,
+        mail_nickname: str | None = None,
+        given_name: str | None = None,
+        surname: str | None = None,
+        job_title: str | None = None,
+        department: str | None = None,
+        usage_location: str | None = None,
+        account_enabled: bool = True,
+    ) -> str:
+        """Creates a user in the cloud with a random temporary password, which they
+        must change at their first sign-in. The answer holds that password once: hand
+        it to the person on a safe way. `usage_location` (two letters, e.g. CH) is
+        needed before a licence can be assigned. Licences, groups and the manager are
+        set afterwards."""
+        upn = user_principal_name.strip()
+        if "@" not in upn or upn.startswith("@") or " " in upn:
+            raise GraphError("give the user principal name as name@domain of the tenant")
+        nickname = _nickname(mail_nickname or upn.split("@")[0])
+        if not nickname:
+            raise GraphError("give a mail_nickname: the name has no letters to make one")
+        password = _temporary_password()
+        body: dict[str, Any] = {
+            "accountEnabled": account_enabled,
+            "displayName": display_name.strip(),
+            "userPrincipalName": upn,
+            "mailNickname": nickname,
+            "passwordProfile": {"password": password, "forceChangePasswordNextSignIn": True},
+        }
+        given = {
+            "given_name": given_name,
+            "surname": surname,
+            "job_title": job_title,
+            "department": department,
+            "usage_location": usage_location,
+        }
+        body |= {CHANGEABLE[k]: v.strip() for k, v in given.items() if v and v.strip()}
+        u = await self._graph.call("POST", "/users", body=body)
+        return _json(
+            {
+                "created": _user_row(u),
+                "temporary_password": password,
+                "must_change_at_first_sign_in": True,
+            }
+        )
+
+    async def delete_user(self, user: str) -> str:
+        """Deletes a user. They stay in the deleted users for 30 days, from where
+        `restore_user` brings them back with their groups and licences; after that
+        they are gone. A user synced from on-premises is deleted there instead."""
+        u = await self._user(user, "id,displayName,userPrincipalName,onPremisesSyncEnabled")
+        if u.get("onPremisesSyncEnabled"):
+            raise GraphError(
+                f"{u.get('displayName')} is synced from on-premises Active Directory: "
+                "delete them there"
+            )
+        if u.get("id") == await self._me():
+            raise GraphError("that is the signed-in user: nobody deletes themselves here")
+        await self._graph.call("DELETE", f"/users/{_id(u['id'])}")
+        return _json(
+            {
+                "deleted": u.get("displayName"),
+                "upn": u.get("userPrincipalName"),
+                "user_id": u.get("id"),
+                "restorable_for_days": 30,
+            }
+        )
+
+    async def restore_user(self, user: str) -> str:
+        """Brings a deleted user back (within 30 days), with their groups and
+        licences: by id, or by a name or address that only one deleted user has (see
+        `list_deleted_users`)."""
+        user = user.strip()
+        if not user:
+            raise GraphError("say which user")
+        if GUID.match(user):
+            target = user
+        else:
+            items, _, _ = await self._graph.collect(
+                "/directory/deletedItems/microsoft.graph.user",
+                {"$select": DELETED_FIELDS},
+                _listed(None),
+            )
+            found = [u for u in items if _matches(u, user)]
+            if not found:
+                raise GraphError(f"no deleted user matches {user}: try list_deleted_users")
+            if len(found) > 1:
+                ids = ", ".join(f"{u.get('displayName')} ({u['id']})" for u in found)
+                raise GraphError(f"{len(found)} deleted users match {user}; give the id: {ids}")
+            target = found[0]["id"]
+        u = await self._graph.call("POST", f"/directory/deletedItems/{_id(target)}/restore")
+        return _json({"restored": _user_row(u)})
+
+    async def reset_password(self, user: str) -> str:
+        """Gives a user a new random temporary password, which they must change at
+        their next sign-in. The answer holds that password once: hand it to the person
+        on a safe way. Sessions stay signed in; add `revoke_sessions` for a
+        compromised account. Not for users synced from on-premises, nor for yourself
+        (change your own in My Account)."""
+        u = await self._user(user, "id,displayName,userPrincipalName,onPremisesSyncEnabled")
+        if u.get("onPremisesSyncEnabled"):
+            raise GraphError(
+                f"{u.get('displayName')} is synced from on-premises Active Directory: "
+                "reset the password there"
+            )
+        if u.get("id") == await self._me():
+            raise GraphError(
+                "that is the signed-in user: change your own password in My Account "
+                "(https://myaccount.microsoft.com)"
+            )
+        password = _temporary_password()
+        await self._graph.call(
+            "PATCH",
+            f"/users/{_id(u['id'])}",
+            body={"passwordProfile": {"password": password, "forceChangePasswordNextSignIn": True}},
+        )
+        return _json(
+            {
+                "user": u.get("displayName"),
+                "upn": u.get("userPrincipalName"),
+                "temporary_password": password,
+                "must_change_at_next_sign_in": True,
+            }
+        )
 
     async def update_user(
         self,
@@ -745,6 +937,10 @@ class Entra:
 
     # Lookups
 
+    async def _me(self) -> str | None:
+        me = await self._graph.call("GET", "/me", {"$select": "id"})
+        return me.get("id")
+
     async def _user(self, user: str, fields: str) -> dict[str, Any]:
         """A user by id or user principal name; a mail address that is not one is
         looked up by its mail."""
@@ -818,8 +1014,13 @@ READING = [
     "list_role_holders",
     "find_apps",
     "audit_log",
+    "list_deleted_users",
 ]
 WRITING = [
+    "create_user",
+    "delete_user",
+    "restore_user",
+    "reset_password",
     "update_user",
     "set_manager",
     "revoke_sessions",

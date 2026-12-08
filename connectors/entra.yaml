@@ -22,7 +22,7 @@ shared_fallback: false
 store:
   title: Microsoft Entra ID
   category: Microsoft
-  version: "1.1.0"
+  version: "1.2.0"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/graph/api/resources/azure-ad-overview
@@ -41,16 +41,19 @@ store:
     own work account on the Connectors page, and the permissions are **delegated**:
     Graph lets a call through only when the user's own Entra role allows it. A member
     without an admin role looks people and groups up; a User or Groups Administrator
-    changes them; nobody gets more than they have in the Entra admin center.
+    changes them (a Helpdesk Administrator resets passwords of non-admins); nobody gets more than they have in the Entra admin center.
 
     It finds, lists and reads users (all of them or by department, job title, state
     or guests; profile, manager, groups and roles, sign-ins, authentication
     methods), groups (all of them or by kind; owners, members, also nested), who holds which
     Entra role, app registrations with the expiry of their secrets and certificates,
-    and the directory audit log. It changes user profiles, blocks or allows sign-in,
-    signs a user out everywhere, sets managers, and creates, changes and deletes
-    groups and their members and owners; each change is approved by a human first. It
-    does not create or delete users, reset passwords or change roles. Installing it
+    and the directory audit log. It creates, deletes and restores users, resets
+    passwords to a random temporary one, changes user profiles, blocks or allows
+    sign-in, signs a user out everywhere, sets managers, and creates, changes and
+    deletes groups and their members and owners; each change is approved by a human
+    first. A temporary password is shown once in the chat, so whoever sees the chat
+    sees it; it must be changed at the next sign-in. It does not change roles and
+    leaves users synced from on-premises to Active Directory. Installing it
     copies `code/entra/` into your configuration repository. Read the code first: it
     runs inside your installation. The `entra` agent is a Store item of its own.
 
