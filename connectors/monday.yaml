@@ -1,0 +1,27 @@
+description: monday.com through monday's hosted MCP server - boards, items, updates, docs, dashboards and workspaces of the signed-in account
+config:
+  type: http
+  url: https://mcp.monday.com/mcp
+enabled: true
+sign_in: per_user
+shared_fallback: false
+store:
+  title: monday.com
+  category: Business
+  version: "1.0.0"
+  author: ai-os templates
+  license: MIT
+  homepage: https://github.com/mondaycom/mcp
+  tags:
+  - monday
+  - project-management
+  - oauth
+  notes: |
+    monday.com's hosted MCP server. Every user signs in with their own monday
+    account on the Connectors page and sees only the boards that account can see;
+    ai-os registers itself as an OAuth client, so there is nothing to paste here.
+    It needs ai-os 2026-12-08 or later (discovery of monday's sign-in).
+
+    The server is not read-only: it can create and change items, boards, columns,
+    docs and automations. Grant agents only the tools they need, and put the write
+    tools under the connector's approvals.
