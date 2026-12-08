@@ -1,0 +1,49 @@
+# Microsoft Entra ID through Microsoft Graph, in the account of whoever the turn is
+# for. ai-os signs each user in with the connector's `oauth:` client and hands the
+# server that user's access token as AIOS_ACCESS_TOKEN; the server keeps nothing.
+# The permissions are delegated: every call is limited by the user's own Entra role.
+description: >-
+  Users, groups, Entra roles, sign-ins, authentication methods, app registrations and
+  the audit log of the Microsoft Entra tenant, through Microsoft Graph, with the
+  signed-in user's own Entra rights: look up, change user profiles, block sign-in,
+  sign out everywhere, set managers, create, change and delete groups, add and remove
+  members and owners.
+
+# Everything that changes the tenant is approved by a human.
+approval:
+  always:
+  - update_user
+  - set_manager
+  - revoke_sessions
+  - create_group
+  - update_group
+  - delete_group
+  - add_group_member
+  - remove_group_member
+
+settings:
+  type: object
+  properties:
+    read_only:
+      type: boolean
+      title: Read only
+      default: false
+      x-locked: true
+      description: Offer only the tools that read; nothing in the tenant is changed.
+    max_results:
+      type: integer
+      title: Most search results per call
+      default: 25
+      minimum: 1
+      maximum: 100
+      x-locked: true
+    max_listed:
+      type: integer
+      title: Most items per listing
+      default: 1000
+      minimum: 1
+      maximum: 10000
+      x-locked: true
+      description: >-
+        Group members, memberships and app registrations are read page after page up
+        to here; a longer listing says that it stopped.

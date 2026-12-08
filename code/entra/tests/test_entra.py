@@ -1,0 +1,354 @@
+"""The connector's own tests, against a fake Graph. Run them with ai-os's Python, in
+the ai-os clone: `uv run pytest <config>/code/entra/tests`."""
+
+import json
+import os
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+SERVER = Path(__file__).parents[1] / "server.py"
+sys.path.insert(0, str(SERVER.parent))
+
+import server as entra  # noqa: E402
+
+GROUP_ID = "11111111-2222-3333-4444-555555555555"
+
+
+class FakeGraph:
+    """Records each request and answers from `answers`, keyed by method and raw path
+    (with the query, when an answer is keyed so, else without)."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict] = []
+        self.answers: dict[str, tuple[int, dict]] = {}
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", self._handle)
+        self.server = TestServer(app)
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        raw = await request.read()
+        key = f"{request.method} {request.rel_url.raw_path}"
+        self.requests.append(
+            {
+                "key": key,
+                "query": dict(request.query),
+                "body": json.loads(raw) if raw else None,
+                "auth": request.headers.get("Authorization"),
+                "consistency": request.headers.get("ConsistencyLevel"),
+            }
+        )
+        with_query = f"{request.method} {request.rel_url.raw_path_qs}"
+        status, answer = self.answers.get(with_query) or self.answers.get(key, (200, {}))
+        if status == 204:
+            return web.Response(status=204)
+        return web.json_response(answer, status=status)
+
+    @property
+    def base(self) -> str:
+        return str(self.server.make_url("")).rstrip("/")
+
+
+@pytest.fixture
+async def graph():  # type: ignore[no-untyped-def]
+    fake = FakeGraph()
+    await fake.server.start_server()
+    yield fake
+    await fake.server.close()
+
+
+def _entra(fake: FakeGraph, token: str | None = "tok") -> entra.Entra:
+    return entra.Entra(entra.Graph(token, fake.base))
+
+
+ADA = {"id": "u1", "displayName": "Ada Muster", "userPrincipalName": "ada@contoso.com"}
+BOB = {"id": "u2", "displayName": "Bob Beispiel", "userPrincipalName": "bob@contoso.com"}
+TEAM = {
+    "id": GROUP_ID,
+    "displayName": "Team IT",
+    "securityEnabled": True,
+    "mailEnabled": False,
+    "groupTypes": [],
+}
+
+
+async def test_without_a_sign_in_nothing_is_called(graph) -> None:
+    with pytest.raises(entra.GraphError, match="not signed in"):
+        await _entra(graph, token=None).find_users("ada")
+    assert graph.requests == []
+
+
+async def test_users_are_searched_with_consistency_eventual(graph) -> None:
+    graph.answers["GET /users"] = (200, {"value": [{**ADA, "accountEnabled": True}]})
+    rows = json.loads(await _entra(graph).find_users('Ada "M', limit=500))
+    request = graph.requests[0]
+    assert request["consistency"] == "eventual" and request["auth"] == "Bearer tok"
+    assert request["query"]["$search"] == (
+        '"displayName:Ada M" OR "mail:Ada M" OR "userPrincipalName:Ada M"'
+    )
+    assert request["query"]["$top"] == "25"
+    assert rows == [
+        {
+            "user_id": "u1",
+            "name": "Ada Muster",
+            "upn": "ada@contoso.com",
+            "mail": None,
+            "job_title": None,
+            "department": None,
+            "enabled": True,
+            "type": None,
+        }
+    ]
+
+
+async def test_a_user_is_read_with_the_manager(graph) -> None:
+    graph.answers["GET /users/ada@contoso.com"] = (200, ADA)
+    graph.answers["GET /users/u1/manager"] = (200, BOB)
+    user = json.loads(await _entra(graph).get_user("ada@contoso.com"))
+    assert user["user_id"] == "u1" and user["manager"] == {"user_id": "u2", "name": "Bob Beispiel"}
+
+
+async def test_a_user_without_a_manager_has_none(graph) -> None:
+    graph.answers["GET /users/u1"] = (200, ADA)
+    graph.answers["GET /users/u1/manager"] = (404, {"error": {"message": "not found"}})
+    user = json.loads(await _entra(graph).get_user("u1"))
+    assert user["manager"] is None
+
+
+async def test_a_mail_address_that_is_no_upn_is_looked_up_by_mail(graph) -> None:
+    graph.answers["GET /users/ada.muster@contoso.com"] = (404, {"error": {"message": "no"}})
+    graph.answers["GET /users"] = (200, {"value": [ADA]})
+    graph.answers["GET /users/u1/manager"] = (404, {})
+    user = json.loads(await _entra(graph).get_user("ada.muster@contoso.com"))
+    assert user["user_id"] == "u1"
+    assert graph.requests[1]["query"]["$filter"] == "mail eq 'ada.muster@contoso.com'"
+
+
+async def test_memberships_tell_groups_from_roles(graph) -> None:
+    graph.answers["GET /users/u1"] = (200, ADA)
+    graph.answers["GET /users/u1/transitiveMemberOf"] = (
+        200,
+        {
+            "value": [
+                {**TEAM, "@odata.type": "#microsoft.graph.group"},
+                {"@odata.type": "#microsoft.graph.directoryRole", "id": "r1", "displayName": "X"},
+            ]
+        },
+    )
+    listed = json.loads(await _entra(graph).user_memberships("u1", indirect=True))
+    assert listed["complete"] is True
+    assert [m["type"] for m in listed["memberships"]] == ["group", "role"]
+    assert listed["memberships"][0]["kind"] == "security"
+
+
+def _member_pages(fake: FakeGraph, *sizes: int) -> None:
+    path = f"/groups/{GROUP_ID}/members"
+    first = 0
+    for number, size in enumerate(sizes):
+        key = f"GET {path}" if number == 0 else f"GET {path}?$skiptoken={number}"
+        page: dict = {
+            "value": [
+                {"@odata.type": "#microsoft.graph.user", "id": f"u{n}", "displayName": f"n{n}"}
+                for n in range(first, first + size)
+            ]
+        }
+        if number + 1 < len(sizes):
+            page["@odata.nextLink"] = f"{fake.base}{path}?$skiptoken={number + 1}"
+        fake.answers[key] = (200, page)
+        first += size
+
+
+async def test_members_are_listed_page_after_page(graph) -> None:
+    graph.answers[f"GET /groups/{GROUP_ID}"] = (200, TEAM)
+    _member_pages(graph, 100, 100, 7)
+    listed = json.loads(await _entra(graph).group_members(GROUP_ID))
+    assert len(listed["members"]) == 207 and listed["complete"] is True
+    assert listed["members"][0] == {"id": "u0", "kind": "user", "name": "n0", "upn_or_mail": None}
+
+
+async def test_members_beyond_the_limit_are_said_to_be_missing(graph) -> None:
+    graph.answers[f"GET /groups/{GROUP_ID}"] = (200, TEAM)
+    _member_pages(graph, 100, 100, 7)
+    listed = json.loads(await _entra(graph).group_members(GROUP_ID, limit=150))
+    assert len(listed["members"]) == 150 and listed["complete"] is False
+    assert "there are more" in listed["note"]
+
+
+async def test_a_next_page_on_another_host_gets_no_token(graph) -> None:
+    graph.answers[f"GET /groups/{GROUP_ID}"] = (200, TEAM)
+    graph.answers[f"GET /groups/{GROUP_ID}/members"] = (
+        200,
+        {"value": [], "@odata.nextLink": "https://elsewhere.example/steal"},
+    )
+    with pytest.raises(entra.GraphError, match="another address"):
+        await _entra(graph).group_members(GROUP_ID)
+    assert len(graph.requests) == 2
+
+
+async def test_a_group_is_found_by_its_exact_name(graph) -> None:
+    graph.answers["GET /groups"] = (200, {"value": [TEAM]})
+    graph.answers[f"GET /groups/{GROUP_ID}/members"] = (200, {"value": [], "@odata.count": 12})
+    group = json.loads(await _entra(graph).get_group("Team IT's"))
+    assert graph.requests[0]["query"]["$filter"] == (
+        "displayName eq 'Team IT''s' or mailNickname eq 'Team IT''s'"
+    )
+    assert group["group_id"] == GROUP_ID and group["members"] == 12
+
+
+async def test_two_groups_with_one_name_ask_for_the_id(graph) -> None:
+    graph.answers["GET /groups"] = (200, {"value": [TEAM, {**TEAM, "id": "other"}]})
+    with pytest.raises(entra.GraphError, match="2 groups are named Team IT"):
+        await _entra(graph).get_group("Team IT")
+
+
+async def test_role_holders_leave_out_empty_roles(graph) -> None:
+    graph.answers["GET /directoryRoles"] = (
+        200,
+        {
+            "value": [
+                {"displayName": "User Administrator", "members": []},
+                {"displayName": "Global Administrator", "members": [ADA]},
+            ]
+        },
+    )
+    rows = json.loads(await _entra(graph).list_role_holders("global"))
+    assert rows == [
+        {
+            "role": "Global Administrator",
+            "holders": [
+                {"id": "u1", "kind": None, "name": "Ada Muster", "upn_or_mail": "ada@contoso.com"}
+            ],
+        }
+    ]
+    assert "$top" not in graph.requests[0]["query"]
+
+
+async def test_apps_show_the_secrets_running_out_first(graph) -> None:
+    soon = (datetime.now(UTC) + timedelta(days=10, hours=1)).strftime("%Y-%m-%dT%H:%M:%S.1234567Z")
+    late = (datetime.now(UTC) + timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    graph.answers["GET /applications"] = (
+        200,
+        {
+            "value": [
+                {
+                    "id": "a1",
+                    "appId": "c1",
+                    "displayName": "ai-os",
+                    "passwordCredentials": [{"displayName": "old", "endDateTime": late}],
+                    "keyCredentials": [{"displayName": "cert", "endDateTime": soon}],
+                }
+            ]
+        },
+    )
+    listed = json.loads(await _entra(graph).find_apps())
+    (app,) = listed["apps"]
+    assert [c["name"] for c in app["credentials"]] == ["cert", "old"]
+    assert app["credentials"][0]["days_left"] == 10
+    assert graph.requests[0]["consistency"] is None
+
+
+async def test_a_refusal_names_the_role(graph) -> None:
+    graph.answers["GET /auditLogs/directoryAudits"] = (
+        403,
+        {"error": {"message": "Insufficient privileges"}},
+    )
+    with pytest.raises(entra.GraphError, match="Entra role"):
+        await _entra(graph).audit_log()
+
+
+async def test_update_user_sends_only_the_given_fields(graph) -> None:
+    graph.answers["GET /users/ada@contoso.com"] = (200, ADA)
+    graph.answers["PATCH /users/u1"] = (204, {})
+    changed = json.loads(
+        await _entra(graph).update_user(
+            "ada@contoso.com", job_title="CIO", mobile_phone="", account_enabled=False
+        )
+    )
+    assert graph.requests[1]["body"] == {
+        "jobTitle": "CIO",
+        "mobilePhone": None,
+        "accountEnabled": False,
+    }
+    assert changed["fields"] == ["accountEnabled", "jobTitle", "mobilePhone"]
+
+
+async def test_update_user_without_fields_calls_nothing(graph) -> None:
+    with pytest.raises(entra.GraphError, match="which fields"):
+        await _entra(graph).update_user("u1")
+    assert graph.requests == []
+
+
+async def test_a_member_is_added_and_removed_by_reference(graph) -> None:
+    graph.answers[f"GET /groups/{GROUP_ID}"] = (200, TEAM)
+    graph.answers["GET /users/bob@contoso.com"] = (200, BOB)
+    await _entra(graph).add_group_member(GROUP_ID, "bob@contoso.com")
+    await _entra(graph).remove_group_member(GROUP_ID, "bob@contoso.com", as_owner=True)
+    added = graph.requests[2]
+    assert added["key"] == f"POST /groups/{GROUP_ID}/members/$ref"
+    assert added["body"] == {"@odata.id": f"{entra.GRAPH}/directoryObjects/u2"}
+    assert graph.requests[5]["key"] == f"DELETE /groups/{GROUP_ID}/owners/u2/$ref"
+
+
+async def test_a_microsoft_365_group_is_created_with_its_owner(graph) -> None:
+    graph.answers["GET /users/ada@contoso.com"] = (200, ADA)
+    graph.answers["POST /groups"] = (201, {**TEAM, "groupTypes": ["Unified"]})
+    created = json.loads(
+        await _entra(graph).create_group(
+            "Projekt Süd 2027", kind="microsoft365", owners=["ada@contoso.com"]
+        )
+    )
+    body = graph.requests[1]["body"]
+    assert body["mailNickname"] == "Projekt-Sd-2027"
+    assert body["groupTypes"] == ["Unified"] and body["mailEnabled"] is True
+    assert body["visibility"] == "Private"
+    assert body["owners@odata.bind"] == [f"{entra.GRAPH}/users/u1"]
+    assert created["kind"] == "microsoft365"
+
+
+async def test_a_manager_is_set_and_removed(graph) -> None:
+    graph.answers["GET /users/u1"] = (200, ADA)
+    graph.answers["GET /users/u2"] = (200, BOB)
+    await _entra(graph).set_manager("u1", "u2")
+    await _entra(graph).set_manager("u1")
+    assert graph.requests[2]["key"] == "PUT /users/u1/manager/$ref"
+    assert graph.requests[2]["body"] == {"@odata.id": f"{entra.GRAPH}/users/u2"}
+    assert graph.requests[4]["key"] == "DELETE /users/u1/manager/$ref"
+
+
+async def _tools(settings: dict) -> list[str]:
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[str(SERVER)],
+        env={"AIOS_CONNECTOR_SETTINGS": json.dumps(settings), "PATH": os.environ["PATH"]},
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        return sorted(t.name for t in (await session.list_tools()).tools)
+
+
+async def test_read_only_offers_only_the_tools_that_read() -> None:
+    assert await _tools({"read_only": True}) == sorted(entra.READING)
+    assert await _tools({}) == sorted(entra.READING + entra.WRITING)
+
+
+def test_every_change_is_approved() -> None:
+    manifest = (SERVER.parent / "connector.yaml").read_text()
+    for name in entra.WRITING:
+        assert f"  - {name}\n" in manifest
+
+
+async def test_the_agent_gets_the_reason_a_tool_failed() -> None:
+    params = StdioServerParameters(
+        command=sys.executable, args=[str(SERVER)], env={"PATH": os.environ["PATH"]}
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        result = await session.call_tool("whoami", {})
+    assert result.is_error
+    assert "not signed in" in result.content[0].text

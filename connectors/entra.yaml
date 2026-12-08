@@ -1,0 +1,91 @@
+description: Microsoft Entra ID users, groups, roles, sign-ins and app registrations, with each user's own Entra rights, through Microsoft Graph
+config:
+  code: entra
+  oauth:
+    authorization_endpoint: https://login.microsoftonline.com/${M365_TENANT_ID}/oauth2/v2.0/authorize
+    token_endpoint: https://login.microsoftonline.com/${M365_TENANT_ID}/oauth2/v2.0/token
+    client_id: ${M365_CLIENT_ID}
+    client_secret: ${M365_CLIENT_SECRET}
+    scopes:
+    - User.Read
+    - User.ReadWrite.All
+    - Group.ReadWrite.All
+    - Directory.Read.All
+    - RoleManagement.Read.Directory
+    - AuditLog.Read.All
+    - UserAuthenticationMethod.Read.All
+    - Application.Read.All
+    - offline_access
+enabled: true
+sign_in: per_user
+shared_fallback: false
+store:
+  title: Microsoft Entra ID
+  category: Microsoft
+  version: "1.0.0"
+  author: ai-os templates
+  license: MIT
+  homepage: https://learn.microsoft.com/en-us/graph/api/resources/azure-ad-overview
+  tags:
+  - microsoft
+  - entra
+  - azure-ad
+  - identity
+  - users
+  - groups
+  - oauth
+  - code-connector
+  notes: |
+    A **code connector**: a small Python server that ai-os runs itself and that calls
+    Microsoft Graph with the signed-in user's own token. Every user signs in with their
+    own work account on the Connectors page, and the permissions are **delegated**:
+    Graph lets a call through only when the user's own Entra role allows it. A member
+    without an admin role looks people and groups up; a User or Groups Administrator
+    changes them; nobody gets more than they have in the Entra admin center.
+
+    It finds and reads users (profile, manager, groups and roles, sign-ins,
+    authentication methods), groups (owners, members, also nested), who holds which
+    Entra role, app registrations with the expiry of their secrets and certificates,
+    and the directory audit log. It changes user profiles, blocks or allows sign-in,
+    signs a user out everywhere, sets managers, and creates, changes and deletes
+    groups and their members and owners; each change is approved by a human first. It
+    does not create or delete users, reset passwords or change roles. Installing it
+    copies `code/entra/` into your configuration repository and adds the `entra`
+    agent. Read the code first: it runs inside your installation.
+
+    It uses the same kind of Entra app registration as the Outlook and SharePoint
+    connectors; one app can serve all three. Set it up once:
+
+    1. In the [Entra admin center](https://entra.microsoft.com/), **App registrations,
+       New registration**: single tenant, platform *Web*, with the redirect URI
+       `https://<your ai-os address>/api/oauth/callback`
+       (on your own machine: `http://localhost:8080/api/oauth/callback`).
+    2. **API permissions, Add a permission, Microsoft Graph, Delegated**: `User.Read`,
+       `User.ReadWrite.All`, `Group.ReadWrite.All`, `Directory.Read.All`,
+       `RoleManagement.Read.Directory`, `AuditLog.Read.All`,
+       `UserAuthenticationMethod.Read.All`, `Application.Read.All` and
+       `offline_access`, then **Grant admin consent**: most of these need it.
+    3. **Certificates & secrets, New client secret**, and copy its *Value*.
+    4. Paste the tenant id, the client id and the secret below (the Outlook and
+       SharePoint connectors use the same three).
+
+    Sign-in logs need Entra ID P1. For a connector that only reads, set **Read only**
+    and use `User.Read.All` and `Group.Read.All` instead of the two `ReadWrite`
+    permissions. Who may use the agent at all is set on the connector's and agent's
+    access lists; limit it to the people who administer Entra.
+  variables:
+  - variable: M365_TENANT_ID
+    label: Entra tenant id
+    hint: 'Entra admin center, the app registration, Overview: Directory (tenant) ID.'
+    secret: false
+    required: true
+  - variable: M365_CLIENT_ID
+    label: Entra client id
+    hint: 'The app registration, Overview: Application (client) ID.'
+    secret: false
+    required: true
+  - variable: M365_CLIENT_SECRET
+    label: Entra client secret
+    hint: 'The app registration, Certificates & secrets: the value of a client secret.'
+    secret: true
+    required: true
