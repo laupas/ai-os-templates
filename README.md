@@ -43,7 +43,7 @@ The same files as an ai-os configuration repository:
 | `agents/<id>.md` | an agent: YAML front matter (`description`, `model`, `enabled`, `builtin_tools`, `skills`, `connectors`), then the prompt. `connectors` maps a connector id to the tools granted on it, or `null` for all |
 | `skills/<id>/SKILL.md` | a skill: `name`, `description`, then the instructions |
 | `connectors/<id>.yaml` | an MCP server: `description`, `config` (one server in Claude Code's `.mcp.json` shape), `enabled`, `sign_in` (`shared` or `per_user`), `shared_fallback` |
-| `code/<name>/` | a code connector (`connector.yaml`, `server.py`, optional `agents/`), offered through a connector whose config is `{code: <name>}` |
+| `code/<name>/` | a code connector (`connector.yaml`, `server.py`), offered through a connector whose config is `{code: <name>}`. It brings no agents: an agent for it is an item of its own under `agents/` |
 | `triggers/<id>.yaml` | a trigger: `name`, `prompt`, `cron` or `once_at`, `timezone`, `agent`, `enabled`, `max_lateness_minutes`. No user: it runs for whoever adds it |
 
 ### The `store:` block

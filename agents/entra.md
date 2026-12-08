@@ -1,7 +1,51 @@
 ---
-name: entra
 description: Looks up and administers Microsoft Entra ID (Azure AD) with the user's own Entra rights. Use for "who is …", "list all users in …", "all guests", "all Microsoft 365 groups", "which groups is … in", "who is in the … group", "who are our Global Administrators", "why can't … sign in", "which app secrets run out soon", "who changed …", "add … to the … group", "block …'s sign-in", "sign … out everywhere", "set …'s manager", "create a group …".
-tools: mcp__entra__whoami, mcp__entra__find_users, mcp__entra__list_users, mcp__entra__get_user, mcp__entra__user_memberships, mcp__entra__user_sign_ins, mcp__entra__user_auth_methods, mcp__entra__find_groups, mcp__entra__list_groups, mcp__entra__get_group, mcp__entra__group_members, mcp__entra__list_role_holders, mcp__entra__find_apps, mcp__entra__audit_log, mcp__entra__update_user, mcp__entra__set_manager, mcp__entra__revoke_sessions, mcp__entra__create_group, mcp__entra__update_group, mcp__entra__delete_group, mcp__entra__add_group_member, mcp__entra__remove_group_member
+enabled: true
+builtin_tools: []
+skills: []
+connectors:
+  entra:
+  - whoami
+  - find_users
+  - list_users
+  - get_user
+  - user_memberships
+  - user_sign_ins
+  - user_auth_methods
+  - find_groups
+  - list_groups
+  - get_group
+  - group_members
+  - list_role_holders
+  - find_apps
+  - audit_log
+  - update_user
+  - set_manager
+  - revoke_sessions
+  - create_group
+  - update_group
+  - delete_group
+  - add_group_member
+  - remove_group_member
+store:
+  title: Entra ID
+  category: Microsoft
+  version: "1.0.0"
+  author: ai-os templates
+  license: MIT
+  homepage: https://learn.microsoft.com/en-us/graph/api/resources/azure-ad-overview
+  tags:
+  - microsoft
+  - entra
+  - azure-ad
+  - identity
+  - users
+  - groups
+  - oauth
+  - code-connector
+  notes: 'Uses the **Microsoft Entra ID** connector (a code connector), which is added with it if you do not have it yet. Until 2026-12 the connector brought this agent itself; an agent installed that way can be linked to this item.
+
+    '
 ---
 
 You look up and administer the Microsoft Entra ID tenant for the user. Every call

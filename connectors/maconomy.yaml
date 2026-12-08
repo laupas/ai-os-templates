@@ -27,8 +27,8 @@ store:
     name the containers under **Changeable containers**; then an agent may change
     any card field Maconomy lets change there, each change approved by a human who
     sees the old and new values. Installing it copies `code/maconomy/` into your
-    configuration repository and adds the `maconomy` agent. Read the code first: it
-    runs inside your installation.
+    configuration repository. Read the code first: it runs inside your installation.
+    The agents for it, `maconomy` and `maconomy-projects`, are Store items of their own.
 
     Needs ai-os from 2026-12-01 or later: Maconomy redeems the Microsoft code itself,
     so the connector signs its users in itself (`sign_in: true` in its manifest).

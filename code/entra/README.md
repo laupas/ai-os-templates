@@ -15,7 +15,6 @@ User or Groups Administrator changes them. The server stores nothing.
 |---|---|
 | `connector.yaml` | the manifest: approvals for every change, settings (`read_only`, limits) |
 | `server.py` | the MCP server: 14 tools that read, 8 that change |
-| `agents/entra.md` | an agent for it, added with the connector |
 | `tests/` | its tests, against a fake Graph |
 
 ## Tools

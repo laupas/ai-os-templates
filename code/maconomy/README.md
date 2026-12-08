@@ -10,7 +10,6 @@ only reads; every user sees what they see in Maconomy.
 | `server.py` | the MCP server, the sign-in steps ai-os asks for, `check` |
 | `local_login.py` | Microsoft sign-in outside ai-os (Claude Code, Claude Desktop, the checklist) |
 | `checklist.py` | the first-run checklist, against the live system |
-| `agents/maconomy.md` | an agent that comes with it |
 | `tests/` | its own tests, against a fake Maconomy |
 
 ## Tools

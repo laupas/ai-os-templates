@@ -13,7 +13,6 @@ sees exactly what the user may see. The server stores nothing.
 |---|---|
 | `connector.yaml` | the manifest: approvals for every write, settings (`read_only`, limits) |
 | `server.py` | the MCP server: 9 tools that read, 8 that write |
-| `agents/sharepoint.md` | an agent for it, added with the connector |
 | `tests/` | its tests, against a fake Graph |
 
 ## Tools

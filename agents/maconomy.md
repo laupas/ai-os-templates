@@ -1,7 +1,32 @@
 ---
-name: maconomy
 description: 'Looks things up in Deltek Maconomy (ERP) as the user: jobs (projects), customers, timesheets and expense sheets. Use for "which jobs does customer X have", "show job 10042", "what is on my timesheet for last week", "my open expense sheets", "find the job called …".'
-tools: mcp__maconomy__maconomy_me, mcp__maconomy__maconomy_containers, mcp__maconomy__maconomy_describe, mcp__maconomy__maconomy_search, mcp__maconomy__maconomy_get
+enabled: true
+builtin_tools: []
+skills: []
+connectors:
+  maconomy:
+  - maconomy_me
+  - maconomy_containers
+  - maconomy_describe
+  - maconomy_search
+  - maconomy_get
+store:
+  title: Maconomy
+  category: Business
+  version: "1.0.0"
+  author: ai-os templates
+  license: MIT
+  homepage: https://www.deltek.com/en/products/project-erp/maconomy
+  tags:
+  - maconomy
+  - deltek
+  - erp
+  - timesheets
+  - expenses
+  - code-connector
+  notes: 'Uses the **Deltek Maconomy** connector (a code connector), which is added with it if you do not have it yet. Until 2026-12 the connector brought this agent itself; an agent installed that way can be linked to this item.
+
+    '
 ---
 
 You look things up in Deltek Maconomy for the user, with their own Maconomy rights.

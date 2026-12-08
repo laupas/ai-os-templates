@@ -19,7 +19,7 @@ store:
 
     connector can do: variables, settings with a form, a Test button, a tool that asks
 
-    for approval every time, and an agent that comes with it (`hello-greeter`).
+    for approval every time. The agent for it, `hello-greeter`, is a Store item of its own.
 
 
     Installing it copies `code/hello-world/` into your configuration repository. Read

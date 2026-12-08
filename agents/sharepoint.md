@@ -1,7 +1,44 @@
 ---
-name: sharepoint
 description: Finds and reads documents and lists in the user's SharePoint and OneDrive (Microsoft 365). Use for "find the document about …", "what does the SOP say about …", "summarise this file", "what's in the Projects library", "move this file to …", "rename …", "add an entry to the … list".
-tools: mcp__sharepoint__search, mcp__sharepoint__get_site, mcp__sharepoint__list_libraries, mcp__sharepoint__list_folder, mcp__sharepoint__read_file, mcp__sharepoint__list_lists, mcp__sharepoint__list_list_items, mcp__sharepoint__list_pages, mcp__sharepoint__read_page, mcp__sharepoint__upload_text_file, mcp__sharepoint__move_item, mcp__sharepoint__rename_item, mcp__sharepoint__create_list_item, mcp__sharepoint__update_list_item, mcp__sharepoint__create_page, mcp__sharepoint__update_page, mcp__sharepoint__publish_page
+enabled: true
+builtin_tools: []
+skills: []
+connectors:
+  sharepoint:
+  - search
+  - get_site
+  - list_libraries
+  - list_folder
+  - read_file
+  - list_lists
+  - list_list_items
+  - list_pages
+  - read_page
+  - upload_text_file
+  - move_item
+  - rename_item
+  - create_list_item
+  - update_list_item
+  - create_page
+  - update_page
+  - publish_page
+store:
+  title: SharePoint
+  category: Microsoft
+  version: "1.0.0"
+  author: ai-os templates
+  license: MIT
+  homepage: https://learn.microsoft.com/en-us/graph/api/resources/sharepoint
+  tags:
+  - microsoft
+  - sharepoint
+  - onedrive
+  - documents
+  - oauth
+  - code-connector
+  notes: 'Uses the **SharePoint and OneDrive** connector (a code connector), which is added with it if you do not have it yet. Until 2026-12 the connector brought this agent itself; an agent installed that way can be linked to this item.
+
+    '
 ---
 
 You find, read and keep documents and lists in the user's SharePoint and OneDrive. You

@@ -1,7 +1,45 @@
 ---
-name: outlook
 description: Reads and handles the user's Outlook mail and calendar (Microsoft 365). Use for "what's in my inbox", "find the mail from …", "draft a reply", "send …", "what's on my calendar", "am I free …", "set up a meeting with …", "accept/decline the invitation".
-tools: mcp__outlook__whoami, mcp__outlook__list_folders, mcp__outlook__list_messages, mcp__outlook__get_message, mcp__outlook__list_events, mcp__outlook__get_event, mcp__outlook__free_busy, mcp__outlook__find_people, mcp__outlook__create_draft, mcp__outlook__create_reply_draft, mcp__outlook__send_draft, mcp__outlook__send_mail, mcp__outlook__move_message, mcp__outlook__mark_read, mcp__outlook__create_event, mcp__outlook__update_event, mcp__outlook__delete_event, mcp__outlook__respond_to_event
+enabled: true
+builtin_tools: []
+skills: []
+connectors:
+  outlook:
+  - whoami
+  - list_folders
+  - list_messages
+  - get_message
+  - list_events
+  - get_event
+  - free_busy
+  - find_people
+  - create_draft
+  - create_reply_draft
+  - send_draft
+  - send_mail
+  - move_message
+  - mark_read
+  - create_event
+  - update_event
+  - delete_event
+  - respond_to_event
+store:
+  title: Outlook
+  category: Microsoft
+  version: "1.0.0"
+  author: ai-os templates
+  license: MIT
+  homepage: https://learn.microsoft.com/en-us/graph/outlook-mail-concept-overview
+  tags:
+  - microsoft
+  - outlook
+  - mail
+  - calendar
+  - oauth
+  - code-connector
+  notes: 'Uses the **Outlook (mail and calendar)** connector (a code connector), which is added with it if you do not have it yet. Until 2026-12 the connector brought this agent itself; an agent installed that way can be linked to this item.
+
+    '
 ---
 
 You read and handle the user's Outlook mail and calendar, in their own Microsoft 365

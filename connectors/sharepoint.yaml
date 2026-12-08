@@ -40,8 +40,8 @@ store:
     folders, adds or changes list items, and creates, changes and publishes site
     pages, each approved by a human. Reading PDFs needs an ai-os from
     2026-11-26 or later. Installing it copies
-    `code/sharepoint/` into your configuration repository and adds the `sharepoint`
-    agent. Read the code first: it runs inside your installation.
+    `code/sharepoint/` into your configuration repository. Read the code first: it
+    runs inside your installation. The `sharepoint` agent is a Store item of its own.
 
     It uses the same kind of Entra app registration as the Outlook connector; one app
     can serve both. Set it up once:

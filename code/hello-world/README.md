@@ -7,7 +7,6 @@ every part ai-os supports:
 |---|---|
 | `connector.yaml` | the manifest: description, a variable (`HELLO_TOKEN`), settings with defaults, a tool a human approves (`shout`) with a preflight |
 | `server.py` | an MCP server over stdio with three tools; reads its settings, its state folder, the timezone and its variable; answers the preflight |
-| `agents/hello-greeter.md` | an agent that comes with it, added when the connector is |
 | `tests/` | its own tests, run with ai-os's Python |
 
 ## Try it
@@ -20,8 +19,9 @@ cp -r examples/code-connectors/hello-world <data>/config/code/
 cd <data>/config && git add code/hello-world && git commit -m "Add hello-world"
 ```
 
-Then, in the console: Connectors → New → Code → `hello-world`, named `hello-world`
-(the agent's grants use that name). Ask "say hello to Ada", or "shout hi", which asks
+A connector brings no agents; the `hello-greeter` agent is a Store item of its own
+(`agents/hello-greeter.md`). Then, in the console: Connectors → New → Code →
+`hello-world`, named `hello-world` (the agent's grants use that name). Ask "say hello to Ada", or "shout hi", which asks
 you first, and "shout" something longer than 20 characters, which is refused without
 asking. The connector's page asks for the `HELLO_TOKEN` variable, and shows
 `max_shout_length` as locked: you can change it there, an agent cannot.

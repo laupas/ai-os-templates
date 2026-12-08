@@ -12,7 +12,6 @@ it is for (`AIOS_ACCESS_TOKEN`). The server stores nothing.
 |---|---|
 | `connector.yaml` | the manifest: approvals for everything that sends or changes what others see, settings (`read_only`, list and body limits) |
 | `server.py` | the MCP server: 8 tools that read, 10 that write |
-| `agents/outlook.md` | an agent for it, added with the connector |
 | `tests/` | its tests, against a fake Graph |
 
 ## Tools

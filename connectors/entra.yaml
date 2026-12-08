@@ -51,8 +51,8 @@ store:
     signs a user out everywhere, sets managers, and creates, changes and deletes
     groups and their members and owners; each change is approved by a human first. It
     does not create or delete users, reset passwords or change roles. Installing it
-    copies `code/entra/` into your configuration repository and adds the `entra`
-    agent. Read the code first: it runs inside your installation.
+    copies `code/entra/` into your configuration repository. Read the code first: it
+    runs inside your installation. The `entra` agent is a Store item of its own.
 
     It uses the same kind of Entra app registration as the Outlook and SharePoint
     connectors; one app can serve all three. Set it up once:

@@ -40,8 +40,9 @@ store:
 
     It reads, searches, drafts and sends mail, and reads, creates, changes and answers
     calendar events. Sending, inviting and answering are approved by a human every
-    time. Installing it copies `code/outlook/` into your configuration repository and
-    adds the `outlook` agent. Read the code first: it runs inside your installation.
+    time. Installing it copies `code/outlook/` into your configuration repository.
+    Read the code first: it runs inside your installation. The `outlook` agent is a
+    Store item of its own.
 
     It needs an app registration in your Microsoft Entra tenant; set it up once (the
     one you use for single sign-on will do):
