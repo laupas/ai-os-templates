@@ -54,16 +54,28 @@ scanned pages one that brings pypdfium2 along; an older one says it cannot show 
 
 ## Site pages
 
-`create_page` makes a modern page in the site's Site Pages through Graph's pages API:
-the title, then one full-width section per HTML fragment, each a text web part. It
-starts as a draft only its author sees; `publish_page` makes it visible.
-`update_page` changes the title or replaces the whole content (again a draft until
-published). A text web part keeps only simple HTML (h2 to h4, paragraphs, lists,
-tables, links, bold and italic, quotes, code); the server refuses anything else, such
-as script, style, svg, img or a `style` attribute, instead of letting SharePoint
-drop it unseen. An HTML report with charts belongs in a library as a file
-(`upload_text_file`), not on a page. No extra permission: `Sites.ReadWrite.All`
-covers pages.
+`create_page` makes a modern page in the site's Site Pages through Graph's pages API,
+as a draft only its author sees; `publish_page` makes it visible. `update_page`
+changes the title or replaces the whole content (again a draft until published).
+
+A page is a list of sections: HTML text (a full-width text block), one block, or
+`{"layout", "emphasis", "columns": [[block, …], …]}` with the layouts `oneColumn`,
+`twoColumns`, `threeColumns`, `oneThirdLeftColumn`, `oneThirdRightColumn`,
+`fullWidth` and the emphasis `none`, `neutral`, `soft`, `strong`. A block is
+`{"html": …}` or `{"web_part": name or id, "properties", "server_processed_content",
+"data_version", "title"}`, with the names of the web parts Graph documents: image,
+image_gallery, button, call_to_action, quick_links, link_preview, document_embed,
+youtube, bing_maps, people, org_chart, divider, spacer. Microsoft documents their
+ids but not their properties: `read_page(raw=true)` shows a page's layout as Graph
+holds it, to copy a web part from.
+
+A text block keeps only simple HTML (h2 to h4, paragraphs, lists, tables, links,
+bold and italic, quotes, code); the server refuses anything else, such as script,
+style, svg, img or a `style` attribute, instead of letting SharePoint drop it
+unseen. Graph cannot make the Embed web part (iframes): the `sharepoint-pages`
+connector does, through SharePoint's REST API. An HTML report with charts belongs in
+a library as a file (`upload_text_file`), or embedded with `sharepoint-pages`. No
+extra permission: `Sites.ReadWrite.All` covers pages.
 
 ## The connector
 

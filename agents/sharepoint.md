@@ -25,7 +25,7 @@ connectors:
 store:
   title: SharePoint
   category: Microsoft
-  version: "1.0.0"
+  version: "1.1.0"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/graph/api/resources/sharepoint
@@ -82,10 +82,19 @@ possible), `rename_item` (a file keeps its extension), `create_list_item` and
 A site's pages (Site Pages) are not a library: `list_pages` and `read_page` with the
 `site_id` from `get_site`. `create_page` makes a new page as a draft, `update_page`
 changes the title or replaces the whole content, `publish_page` makes the draft
-visible to everybody on the site; publish only when the user asked for it. Content
-is a list of sections in simple HTML: h2 to h4, p, ul, ol, li, table, a, strong, em,
-blockquote, pre, code; no script, style, svg, img or style attributes (the tool
-refuses them). A report with charts or interaction stays an HTML file in a library.
+visible to everybody on the site; publish only when the user asked for it.
+
+- Sections: HTML text, one block, or `{"layout", "emphasis", "columns": [[…]]}`
+  (layouts oneColumn, twoColumns, threeColumns, oneThirdLeftColumn,
+  oneThirdRightColumn, fullWidth; emphasis none, neutral, soft, strong).
+- Text blocks: simple HTML only (h2 to h4, p, lists, tables, links, strong, em,
+  blockquote, pre, code); no script, style, svg, img or style attributes.
+- Web parts: `{"web_part": "button" | "quick_links" | "image" | "document_embed" |
+  …, "properties": {…}}`. Their properties are not documented: copy them from a
+  page that has one with `read_page(raw=true)`; never invent them.
+- Iframes and embedded pages are not possible here (Graph cannot make them): the
+  sharepoint-pages agent makes those; say so when the user asks for one.
+
 Give the page's link afterwards.
 
 If a tool says the user is not signed in, tell them to sign in to SharePoint on the

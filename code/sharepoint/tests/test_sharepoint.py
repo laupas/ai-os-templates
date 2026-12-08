@@ -512,7 +512,62 @@ def test_page_html_keeps_to_what_sharepoint_keeps() -> None:
     with pytest.raises(sharepoint.GraphError, match="style"):
         sharepoint.check_page_html(['<p style="color:red">x</p>'])
     with pytest.raises(sharepoint.GraphError, match="at least one section"):
-        sharepoint.check_page_html(["  "])
+        sharepoint.canvas(["  "])
+
+
+def test_sections_take_columns_emphasis_and_web_parts() -> None:
+    built = sharepoint.canvas(
+        [
+            {
+                "layout": "oneThirdRightColumn",
+                "emphasis": "soft",
+                "columns": [
+                    ["<h2>Text</h2>", {"web_part": "divider"}],
+                    [
+                        {
+                            "web_part": "Quick Links",
+                            "properties": {"items": [1]},
+                            "server_processed_content": {"links": [{"key": "a", "value": "b"}]},
+                            "data_version": 2.2,
+                        }
+                    ],
+                ],
+            },
+            {"web_part": "8654b779-4886-46d4-8ffb-b5ed960ee986"},
+        ]
+    )
+    first, second = built["horizontalSections"]
+    assert first["layout"] == "oneThirdRightColumn" and first["emphasis"] == "soft"
+    assert [c["width"] for c in first["columns"]] == [8, 4]
+    text, divider = first["columns"][0]["webparts"]
+    assert text["innerHtml"] == "<h2>Text</h2>"
+    assert divider["@odata.type"] == "#microsoft.graph.standardWebPart"
+    assert divider["webPartType"] == sharepoint.WEB_PARTS["divider"]
+    (links,) = first["columns"][1]["webparts"]
+    assert links["webPartType"] == sharepoint.WEB_PARTS["quick_links"]
+    assert links["data"] == {
+        "title": "Quick Links",
+        "description": "",
+        "properties": {"items": [1]},
+        "dataVersion": "2.2",
+        "serverProcessedContent": {"links": [{"key": "a", "value": "b"}]},
+    }
+    assert second["columns"][0]["webparts"][0]["webPartType"] == sharepoint.WEB_PARTS["spacer"]
+
+
+def test_sections_that_graph_cannot_make_are_refused() -> None:
+    with pytest.raises(sharepoint.GraphError, match="sharepoint-pages"):
+        sharepoint.canvas([{"embed": "<iframe src='x'></iframe>"}])
+    with pytest.raises(sharepoint.GraphError, match="sharepoint-pages"):
+        sharepoint.canvas([{"web_part": "Embed"}])
+    with pytest.raises(sharepoint.GraphError, match="unknown web part 'hero'"):
+        sharepoint.canvas([{"web_part": "hero"}])
+    with pytest.raises(sharepoint.GraphError, match="has 2 columns, not 1"):
+        sharepoint.canvas([{"layout": "twoColumns", "columns": [["<p>a</p>"]]}])
+    with pytest.raises(sharepoint.GraphError, match="emphasis 'loud'"):
+        sharepoint.canvas([{"emphasis": "loud", "columns": [["<p>a</p>"]]}])
+    with pytest.raises(sharepoint.GraphError, match="<img>"):
+        sharepoint.canvas([{"columns": [[{"html": "<img src='x'>"}]]}])
 
 
 def test_a_page_name_comes_from_its_title() -> None:
@@ -568,6 +623,9 @@ async def test_a_page_is_read_as_text_with_other_web_parts_named(graph) -> None:
     page = json.loads(await _sp(graph).read_page("s1", "p1"))
     assert graph.requests[0]["query"] == {"$expand": "canvasLayout"}
     assert page["text"] == "Result\nUp & fine\n\n[web part: Image]\n\nSide"
+    raw = json.loads(await _sp(graph).read_page("s1", "p1", raw=True))
+    part = raw["canvasLayout"]["horizontalSections"][0]["columns"][0]["webparts"][1]
+    assert part == {"webPartType": "x", "data": {"title": "Image"}} and "text" not in raw
 
 
 async def test_a_page_is_created_as_a_draft_of_text_sections(graph) -> None:

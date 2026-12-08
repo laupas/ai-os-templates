@@ -285,58 +285,156 @@ def page_text(html: str) -> str:
     return re.sub(r"\n\s*\n+", "\n\n", text).strip()
 
 
-def check_page_html(sections: list[str]) -> None:
+LAYOUTS = {
+    "oneColumn": [12],
+    "twoColumns": [6, 6],
+    "threeColumns": [4, 4, 4],
+    "oneThirdLeftColumn": [4, 8],
+    "oneThirdRightColumn": [8, 4],
+    "fullWidth": [12],
+}
+"""A section's layouts and the width of each of its columns, out of 12."""
+EMPHASES = ("none", "neutral", "soft", "strong")
+WEB_PARTS = {
+    "image": "d1d91016-032f-456d-98a4-721247c305e8",
+    "image_gallery": "af8be689-990e-492a-81f7-ba3e4cd3ed9c",
+    "button": "0f087d7f-520e-42b7-89c0-496aaf979d58",
+    "call_to_action": "df8e44e7-edd5-46d5-90da-aca1539313b8",
+    "quick_links": "c70391ea-0b10-4ee9-b2b4-006d3fcad0cd",
+    "link_preview": "6410b3b6-d440-4663-8744-378976dc041e",
+    "document_embed": "b7dd04e1-19ce-4b24-9132-b60a1c2b910d",
+    "youtube": "544dd15b-cf3c-441b-96da-004d5a8cea1d",
+    "bing_maps": "e377ea37-9047-43b9-8cdb-a761be2f8e09",
+    "people": "7f718435-ee4d-431c-bdbf-9c4ff326f46e",
+    "org_chart": "e84a8ca2-f63c-4fb9-bc0b-d8eef5ccb22b",
+    "divider": "2161a1c6-db61-4731-b97c-3cdb303f7cbb",
+    "spacer": "8654b779-4886-46d4-8ffb-b5ed960ee986",
+}
+"""The web parts Graph creates on a page (its documented list), by a name an agent
+uses. The Embed web part (iframes) is not among them."""
+GUID = re.compile(r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+
+
+def check_page_html(fragments: list[str]) -> None:
     """Refuses HTML the text web part would strip, so nothing is lost unseen."""
-    if not sections or not any(s.strip() for s in sections):
-        raise GraphError("a page needs at least one section with content")
     tags: set[str] = set()
     attributes: set[str] = set()
-    for section in sections:
+    for fragment in fragments:
         parser = _PageHtml()
-        parser.feed(section)
+        parser.feed(fragment)
         tags |= parser.tags
         attributes |= parser.attributes
     wrong = sorted(tags - PAGE_TAGS)
     if wrong:
         raise GraphError(
-            "a SharePoint page keeps only simple HTML: "
+            "a text block keeps only simple HTML: "
             + ", ".join(f"<{t}>" for t in wrong)
             + " would be dropped. Use h2 to h4, p, lists, tables, links, strong, em, "
-            "blockquote, pre and code; no script, style, svg, img, h1 or forms."
+            "blockquote, pre and code; no script, style, svg, img, h1 or forms. Pictures, "
+            "buttons, links and embedded files are web part blocks."
         )
     extra = sorted(attributes - PAGE_ATTRIBUTES)
     if extra:
         raise GraphError(
-            "a SharePoint page drops these attributes: " + ", ".join(extra) + " (no style "
+            "a text block drops these attributes: " + ", ".join(extra) + " (no style "
             "or class; only href, title, colspan and rowspan)"
         )
 
 
-def canvas(sections: list[str]) -> dict[str, Any]:
-    """The page body: one full-width section per HTML fragment, each a text web part."""
+def _web_part(block: dict[str, Any]) -> dict[str, Any]:
+    """A block naming a web part, as Graph's standardWebPart."""
+    kind = str(block.get("web_part") or "").strip()
+    if kind.lower() in ("embed", "iframe", "content_embed"):
+        raise GraphError(
+            "Graph cannot put an Embed web part (iframe) on a page: use the "
+            "sharepoint-pages connector's create_page for that"
+        )
+    type_id = WEB_PARTS.get(kind.lower().replace(" ", "_").replace("-", "_"))
+    if type_id is None and GUID.match(kind):
+        type_id = kind.lower()
+    if type_id is None:
+        raise GraphError(
+            f"unknown web part {kind!r}: one of {', '.join(sorted(WEB_PARTS))}, or the "
+            "webPartType id read_page(raw=true) shows"
+        )
+    data: dict[str, Any] = {
+        "title": block.get("title") or kind,
+        "description": block.get("description") or "",
+        "properties": block.get("properties") or {},
+    }
+    if block.get("data_version"):
+        data["dataVersion"] = str(block["data_version"])
+    if block.get("server_processed_content"):
+        data["serverProcessedContent"] = block["server_processed_content"]
     return {
-        "horizontalSections": [
+        "@odata.type": "#microsoft.graph.standardWebPart",
+        "id": str(uuid.uuid4()),
+        "webPartType": type_id,
+        "data": data,
+    }
+
+
+def _block(block: Any) -> dict[str, Any]:
+    if isinstance(block, str):
+        block = {"html": block}
+    if not isinstance(block, dict):
+        raise GraphError('a block is HTML text, {"html": …} or {"web_part": …}')
+    if "html" in block:
+        check_page_html([str(block["html"])])
+        return {
+            "@odata.type": "#microsoft.graph.textWebPart",
+            "id": str(uuid.uuid4()),
+            "innerHtml": str(block["html"]),
+        }
+    if "embed" in block:
+        raise GraphError(
+            "Graph cannot put an Embed web part (iframe) on a page: use the "
+            "sharepoint-pages connector's create_page for that"
+        )
+    if "web_part" in block:
+        return _web_part(block)
+    raise GraphError('a block is HTML text, {"html": …} or {"web_part": …}')
+
+
+def canvas(sections: list[Any]) -> dict[str, Any]:
+    """The page body. A section is HTML text (one full-width text block), a single
+    block, or {"layout", "emphasis", "columns": [[block, …], …]}."""
+    built = []
+    for number, section in enumerate(sections, start=1):
+        if isinstance(section, str) and not section.strip():
+            continue
+        if isinstance(section, str) or (isinstance(section, dict) and "columns" not in section):
+            section = {"columns": [[section]]}
+        if not isinstance(section, dict):
+            raise GraphError('a section is HTML text, a block, or {"columns": [[…]]}')
+        layout = section.get("layout") or "oneColumn"
+        widths = LAYOUTS.get(layout)
+        if widths is None:
+            raise GraphError(f"layout {layout!r}: one of {', '.join(LAYOUTS)}")
+        emphasis = section.get("emphasis") or "none"
+        if emphasis not in EMPHASES:
+            raise GraphError(f"emphasis {emphasis!r}: one of {', '.join(EMPHASES)}")
+        columns = section.get("columns") or []
+        if len(columns) != len(widths):
+            raise GraphError(f"layout {layout} has {len(widths)} columns, not {len(columns)}")
+        built.append(
             {
                 "id": str(number),
-                "layout": "oneColumn",
-                "emphasis": "none",
+                "layout": layout,
+                "emphasis": emphasis,
                 "columns": [
                     {
-                        "id": "1",
-                        "width": 12,
-                        "webparts": [
-                            {
-                                "@odata.type": "#microsoft.graph.textWebPart",
-                                "id": str(uuid.uuid4()),
-                                "innerHtml": html,
-                            }
-                        ],
+                        "id": str(index),
+                        "width": width,
+                        "webparts": [_block(b) for b in (column or [])],
                     }
+                    for index, (width, column) in enumerate(zip(widths, columns), start=1)
                 ],
             }
-            for number, html in enumerate((s for s in sections if s.strip()), start=1)
-        ]
-    }
+        )
+    if not any(c["webparts"] for s in built for c in s["columns"]):
+        raise GraphError("a page needs at least one section with content")
+    return {"horizontalSections": built}
 
 
 def page_name(title: str) -> str:
@@ -747,14 +845,18 @@ class SharePoint:
         )
         return _listing("pages", [_page_row(p) for p in pages], more)
 
-    async def read_page(self, site_id: str, page_id: str) -> str:
+    async def read_page(self, site_id: str, page_id: str, raw: bool = False) -> str:
         """A page's title, state and content as text, section by section. Web parts
-        other than text (pictures, lists, embeds) are named, not read."""
+        other than text (pictures, lists, embeds) are named, not read. `raw` gives
+        the page's layout as Graph holds it instead: copy a web part's `webPartType`
+        and `data` from there to make the same kind with create_page."""
         page = await self._graph.call(
             "GET",
             f"/sites/{_id(site_id)}/pages/{_id(page_id)}/{SITE_PAGE}",
             {"$expand": "canvasLayout"},
         )
+        if raw:
+            return _json({**_page_row(page), "canvasLayout": page.get("canvasLayout")})
         parts: list[str] = []
         layout = page.get("canvasLayout") or {}
         sections = list(layout.get("horizontalSections") or [])
@@ -843,12 +945,26 @@ class SharePoint:
         )
         return _json({k: v for k, v in changed.items() if not k.startswith("@")})
 
-    async def create_page(self, site_id: str, title: str, sections: list[str]) -> str:
-        """Creates a page in the site's Site Pages as a draft: the title, then one
-        full-width block per entry of `sections`, each simple HTML (h2 to h4, p, ul,
-        ol, li, table, a, strong, em, blockquote, pre, code). Only the author sees a
-        draft: publish_page makes it visible. A human approves it first."""
-        check_page_html(sections)
+    async def create_page(
+        self, site_id: str, title: str, sections: list[str | dict[str, Any]]
+    ) -> str:
+        """Creates a page in the site's Site Pages as a draft. `sections`, top to
+        bottom, each one of:
+        - HTML text: a full-width text block. Simple HTML only (h2 to h4, p, ul, ol,
+          li, table, a, strong, em, blockquote, pre, code).
+        - a block: {"html": …} or {"web_part": name, "properties": {…},
+          "server_processed_content": {…}, "data_version": "…", "title": "…"}.
+          Names: image, image_gallery, button, call_to_action, quick_links,
+          link_preview, document_embed, youtube, bing_maps, people, org_chart,
+          divider, spacer (or a webPartType id). Their properties are not
+          documented: copy them from a page that has one, with read_page(raw=true).
+        - {"layout": oneColumn | twoColumns | threeColumns | oneThirdLeftColumn |
+          oneThirdRightColumn | fullWidth, "emphasis": none | neutral | soft | strong,
+          "columns": [[block, …], …]}, one list of blocks per column.
+        No iframes (Embed): Graph cannot make them; the sharepoint-pages connector
+        can. Only the author sees a draft: publish_page makes it visible. A human
+        approves it first."""
+        body_canvas = canvas(sections)
         created = await self._graph.call(
             "POST",
             f"/sites/{_id(site_id)}/pages",
@@ -860,7 +976,7 @@ class SharePoint:
                 "showComments": True,
                 "showRecommendedPages": False,
                 "titleArea": {"layout": "plain", "showAuthor": True, "textAlignment": "left"},
-                "canvasLayout": canvas(sections),
+                "canvasLayout": body_canvas,
             },
         )
         return _json(_page_row(created))
@@ -870,7 +986,7 @@ class SharePoint:
         site_id: str,
         page_id: str,
         title: str | None = None,
-        sections: list[str] | None = None,
+        sections: list[str | dict[str, Any]] | None = None,
     ) -> str:
         """Changes a page's title, or replaces its whole content with `sections` (as
         in create_page; every web part on it is replaced, pictures too). The change is
@@ -879,7 +995,6 @@ class SharePoint:
         if title:
             body["title"] = title
         if sections is not None:
-            check_page_html(sections)
             body["canvasLayout"] = canvas(sections)
         if len(body) == 1:
             raise GraphError("say what to change: title or sections")

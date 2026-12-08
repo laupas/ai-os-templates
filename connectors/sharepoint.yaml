@@ -17,7 +17,7 @@ shared_fallback: false
 store:
   title: SharePoint and OneDrive
   category: Microsoft
-  version: "1.4.0"
+  version: "1.5.0"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/graph/api/resources/sharepoint
@@ -38,7 +38,10 @@ store:
     PowerPoint and text files (also the old .doc, .xls and .ppt) and looks at pictures,
     reads lists and site pages, uploads text files, moves and renames files and
     folders, adds or changes list items, and creates, changes and publishes site
-    pages, each approved by a human. Reading PDFs needs an ai-os from
+    pages in sections and columns, with text and web parts such as pictures,
+    buttons, quick links and embedded documents, each approved by a human. Pages
+    with iframes (Embed) need the separate SharePoint pages connector: Graph cannot
+    make them. Reading PDFs needs an ai-os from
     2026-11-26 or later. Installing it copies
     `code/sharepoint/` into your configuration repository. Read the code first: it
     runs inside your installation. The `sharepoint` agent is a Store item of its own.
