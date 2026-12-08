@@ -12,10 +12,18 @@ connectors:
   - maconomy_search
   - maconomy_get
   - maconomy_update
+permissions:
+  data:approvals: none
+  data:conversations: none
+  data:groups: none
+  data:memories: none
+  data:teams: none
+  data:triggers: none
+  data:users: none
 store:
   title: Maconomy projects
   category: Business
-  version: "1.1.0"
+  version: "1.2.0"
   author: ai-os templates
   license: MIT
   homepage: https://www.deltek.com/en/products/project-erp/maconomy

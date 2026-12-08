@@ -23,10 +23,18 @@ connectors:
   - browser_close
   - browser_console_messages
   - browser_network_requests
+permissions:
+  data:approvals: none
+  data:conversations: none
+  data:groups: none
+  data:memories: none
+  data:teams: none
+  data:triggers: none
+  data:users: none
 store:
   title: Browser
   category: Web
-  version: "1.0.0"
+  version: "1.1.0"
   author: ai-os templates
   license: MIT
   homepage: https://github.com/microsoft/playwright-mcp

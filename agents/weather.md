@@ -5,13 +5,19 @@ enabled: true
 builtin_tools:
 - WebFetch
 skills: []
-connectors:
-  aios:
-  - data_query
+connectors: {}
+permissions:
+  data:approvals: none
+  data:conversations: none
+  data:groups: none
+  data:memories: read
+  data:teams: none
+  data:triggers: none
+  data:users: none
 store:
   title: Weather
   category: Everyday
-  version: "1.0.0"
+  version: "1.1.0"
   author: ai-os templates
   license: MIT
   homepage: https://wttr.in

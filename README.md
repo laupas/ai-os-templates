@@ -40,11 +40,36 @@ The same files as an ai-os configuration repository:
 | Path | What |
 |---|---|
 | `store.yaml` | `name` and `description` of the source |
-| `agents/<id>.md` | an agent: YAML front matter (`description`, `model`, `enabled`, `builtin_tools`, `skills`, `connectors`), then the prompt. `connectors` maps a connector id to the tools granted on it, or `null` for all |
+| `agents/<id>.md` | an agent: YAML front matter (`description`, `model`, `enabled`, `builtin_tools`, `skills`, `connectors`, `permissions`), then the prompt. `connectors` maps a connector id to the tools granted on it, or `null` for all. `permissions` sets what the agent may do with ai-os's stored data, one `data:<collection>` each (see below) |
 | `skills/<id>/SKILL.md` | a skill: `name`, `description`, then the instructions |
 | `connectors/<id>.yaml` | an MCP server: `description`, `config` (one server in Claude Code's `.mcp.json` shape), `enabled`, `sign_in` (`shared` or `per_user`), `shared_fallback` |
 | `code/<name>/` | a code connector (`connector.yaml`, `server.py`), offered through a connector whose config is `{code: <name>}`. It brings no agents: an agent for it is an item of its own under `agents/` |
 | `triggers/<id>.yaml` | a trigger: `name`, `prompt`, `cron` or `once_at`, `timezone`, `agent`, `enabled`, `max_lateness_minutes`. No user: it runs for whoever adds it |
+
+### Permissions of an agent
+
+Every agent has ai-os's data tools (`data_query`, `data_put`, …); do not grant them
+under `connectors`. What they reach is the agent's `permissions`, over the
+installation's own (Settings → Permissions):
+
+```yaml
+permissions:
+  data:approvals: none
+  data:conversations: none
+  data:groups: none
+  data:memories: read      # reads the user's preferences
+  data:teams: none
+  data:triggers: none
+  data:users: none
+```
+
+A template only narrows: `none` and `read` are taken over, `ask` and `write` (and a
+tool's `allow`) are the installation's to give and are dropped when the agent is
+added. Name every collection the agent does not need as `none`; one left out
+follows the installation's setting. An agent that writes a collection (the inbox
+triage writes memories) leaves it out. On an update ai-os keeps the permissions
+the installation set. A template without `permissions` is read the way it was
+before (2026-12): granted data tools for read or write, none without them.
 
 ### The `store:` block
 

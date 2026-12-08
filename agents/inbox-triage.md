@@ -6,8 +6,6 @@ builtin_tools: []
 skills:
 - message-style
 connectors:
-  aios:
-  - data_put
   google-gmail:
   - search_threads
   - get_thread
@@ -15,10 +13,17 @@ connectors:
   - list_drafts
   - get_draft
   - create_draft
+permissions:
+  data:approvals: none
+  data:conversations: none
+  data:groups: none
+  data:teams: none
+  data:triggers: none
+  data:users: none
 store:
   title: Inbox triage
   category: Google
-  version: "1.0.0"
+  version: "1.1.0"
   author: ai-os templates
   license: MIT
   homepage: https://developers.google.com/workspace/guides/configure-mcp-servers

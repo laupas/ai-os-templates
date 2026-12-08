@@ -22,6 +22,14 @@ connectors:
   - create_page
   - update_page
   - publish_page
+permissions:
+  data:approvals: none
+  data:conversations: none
+  data:groups: none
+  data:memories: none
+  data:teams: none
+  data:triggers: none
+  data:users: none
 store:
   title: SharePoint
   category: Microsoft

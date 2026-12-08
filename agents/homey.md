@@ -14,12 +14,18 @@ connectors:
   - start_flow
   - list_moods
   - set_mood
-  aios:
-  - data_query
+permissions:
+  data:approvals: none
+  data:conversations: none
+  data:groups: none
+  data:memories: read
+  data:teams: none
+  data:triggers: none
+  data:users: none
 store:
   title: Homey
   category: Smart home
-  version: "1.0.0"
+  version: "1.1.0"
   author: ai-os templates
   license: MIT
   homepage: https://homey.app/en-us/news/introducing-the-homey-mcp-server/

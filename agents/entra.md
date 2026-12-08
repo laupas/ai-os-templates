@@ -32,10 +32,18 @@ connectors:
   - delete_group
   - add_group_member
   - remove_group_member
+permissions:
+  data:approvals: none
+  data:conversations: none
+  data:groups: none
+  data:memories: none
+  data:teams: none
+  data:triggers: none
+  data:users: none
 store:
   title: Entra ID
   category: Microsoft
-  version: "1.1.0"
+  version: "1.2.0"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/graph/api/resources/azure-ad-overview

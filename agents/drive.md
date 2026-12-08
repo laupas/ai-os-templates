@@ -6,10 +6,18 @@ builtin_tools: []
 skills: []
 connectors:
   google-drive: null
+permissions:
+  data:approvals: none
+  data:conversations: none
+  data:groups: none
+  data:memories: none
+  data:teams: none
+  data:triggers: none
+  data:users: none
 store:
   title: Drive
   category: Google
-  version: "1.0.0"
+  version: "1.1.0"
   author: ai-os templates
   license: MIT
   homepage: https://developers.google.com/workspace/guides/configure-mcp-servers

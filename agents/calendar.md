@@ -16,12 +16,19 @@ connectors:
   - delete_event
   - respond_to_event
   aios:
-  - data_query
   - ask_human
+permissions:
+  data:approvals: none
+  data:conversations: none
+  data:groups: none
+  data:memories: none
+  data:teams: none
+  data:triggers: none
+  data:users: read
 store:
   title: Calendar
   category: Google
-  version: "1.0.0"
+  version: "1.1.0"
   author: ai-os templates
   license: MIT
   homepage: https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server
