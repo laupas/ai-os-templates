@@ -9,6 +9,7 @@ admin role reads what any member may read and changes nothing. The server keeps
 nothing: no token, no data.
 """
 
+import asyncio
 import json
 import os
 import re
@@ -101,18 +102,21 @@ class Graph:
         most: int,
         search: bool = False,
         sized: bool = True,
-    ) -> tuple[list[dict[str, Any]], bool]:
-        """Up to `most` items of a collection, page after page (`@odata.nextLink`), and
-        whether items are left beyond them. `sized` asks for pages of PAGE items; not
-        every collection takes `$top`."""
+    ) -> tuple[list[dict[str, Any]], bool, int | None]:
+        """Up to `most` items of a collection, page after page (`@odata.nextLink`),
+        whether items are left beyond them, and how many there are in all when Graph
+        says (`@odata.count`, asked for with `$count`). `sized` asks for pages of PAGE
+        items; not every collection takes `$top`."""
         items: list[dict[str, Any]] = []
         sizes = {"$top": str(min(most, PAGE))} if sized else {}
         data = await self.call("GET", path, {**params, **sizes}, None, search)
+        total = data.get("@odata.count")
+        total = total if isinstance(total, int) else None
         while True:
             items += data.get("value", [])
             link = data.get("@odata.nextLink")
             if not link or len(items) >= most:
-                return items[:most], bool(link) or len(items) > most
+                return items[:most], bool(link) or len(items) > most, total
             data = await self.call("GET", self._within(link), None, None, search)
 
     def _within(self, link: str) -> str:
@@ -147,9 +151,11 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _limit(limit: int | None) -> int:
-    most = int(SETTINGS["max_results"])
-    return max(1, min(limit or most, most))
+def _wanted(limit: int | None) -> int:
+    """How many results a search or log gives: `max_results` unless asked for more, and
+    never more than `max_listed`."""
+    most = int(SETTINGS["max_listed"])
+    return max(1, min(limit or int(SETTINGS["max_results"]), most))
 
 
 def _listed(limit: int | None) -> int:
@@ -157,19 +163,27 @@ def _listed(limit: int | None) -> int:
     return max(1, min(limit or most, most))
 
 
-def _listing(key: str, rows: list[dict], more: bool) -> str:
-    """Rows of a collection, and whether that is all of them."""
+def _listing(key: str, rows: list[dict], more: bool, total: int | None = None) -> str:
+    """Rows of a collection, whether that is all of them, and how many there are in
+    all when Graph said."""
     if not more:
         return _json({key: rows, "complete": True})
     most = int(SETTINGS["max_listed"])
-    return _json(
-        {
-            key: rows,
-            "complete": False,
-            "note": f"only the first {len(rows)}: there are more. Ask again with a higher "
-            f"limit (at most {most}).",
-        }
-    )
+    of = f" of {total}" if total is not None else ""
+    if len(rows) < most:
+        hint = f"Ask again with a higher limit (at most {most}) or narrow it down."
+    else:
+        hint = f"That is the most one call gives ({most}): narrow it down."
+    answer: dict[str, Any] = {key: rows, "complete": False}
+    if total is not None:
+        answer["total"] = total
+    answer["note"] = f"only the first {len(rows)}{of}: there are more. {hint}"
+    return _json(answer)
+
+
+def _quoted(value: str) -> str:
+    """A value inside a quoted OData string."""
+    return value.replace("'", "''")
 
 
 def _words(query: str) -> str:
@@ -265,7 +279,7 @@ class Entra:
         me = await self._graph.call(
             "GET", "/me", {"$select": "id,displayName,userPrincipalName,mail"}
         )
-        roles, _ = await self._graph.collect(
+        roles, _, _ = await self._graph.collect(
             "/me/memberOf/microsoft.graph.directoryRole", {"$select": "displayName"}, 200
         )
         return _json(
@@ -279,21 +293,50 @@ class Entra:
 
     async def find_users(self, query: str, limit: int | None = None) -> str:
         """Users whose name, mail or user principal name contain the words (start of a
-        word, as Entra searches). Guests too."""
+        word, as Entra searches). Guests too. `complete` says whether that is all of
+        them; `list_users` lists users without words."""
         words = _words(query)
-        found = await self._graph.call(
-            "GET",
+        items, more, total = await self._graph.collect(
             "/users",
             {
                 "$search": f'"displayName:{words}" OR "mail:{words}" OR '
                 f'"userPrincipalName:{words}"',
                 "$select": USER_FIELDS,
-                "$top": str(_limit(limit)),
                 "$count": "true",
             },
+            _wanted(limit),
             search=True,
         )
-        return _json([_user_row(u) for u in found.get("value", [])])
+        return _listing("users", [_user_row(u) for u in items], more, total)
+
+    async def list_users(
+        self,
+        department: str | None = None,
+        job_title: str | None = None,
+        enabled: bool | None = None,
+        guests: bool | None = None,
+        limit: int | None = None,
+    ) -> str:
+        """Every user of the tenant, by name, or only those that match all the given
+        filters: `department` and `job_title` (exact, any case), `enabled` (false: sign-in
+        blocked), `guests` (true: only guests, false: only members). `complete` says
+        whether that is all of them, `total` how many match in all."""
+        where = []
+        if department:
+            where.append(f"department eq '{_quoted(department.strip())}'")
+        if job_title:
+            where.append(f"jobTitle eq '{_quoted(job_title.strip())}'")
+        if enabled is not None:
+            where.append(f"accountEnabled eq {str(enabled).lower()}")
+        if guests is not None:
+            where.append(f"userType eq '{'Guest' if guests else 'Member'}'")
+        params = {"$select": USER_FIELDS, "$count": "true", "$orderby": "displayName"}
+        if where:
+            params["$filter"] = " and ".join(where)
+        items, more, total = await self._graph.collect(
+            "/users", params, _listed(limit), search=True
+        )
+        return _listing("users", [_user_row(u) for u in items], more, total)
 
     async def get_user(self, user: str) -> str:
         """A user by id, user principal name or mail address: profile, state and
@@ -332,7 +375,9 @@ class Entra:
         and roles reached through another group."""
         u = await self._user(user, "id")
         kind = "transitiveMemberOf" if indirect else "memberOf"
-        items, more = await self._graph.collect(f"/users/{_id(u['id'])}/{kind}", {}, _listed(None))
+        items, more, _ = await self._graph.collect(
+            f"/users/{_id(u['id'])}/{kind}", {}, _listed(None)
+        )
         rows = []
         for i in items:
             kind_of = (i.get("@odata.type") or "").removeprefix("#microsoft.graph.")
@@ -349,16 +394,13 @@ class Entra:
         app, from where, and whether it worked. Needs Entra ID P1 and a role that may
         read sign-in logs."""
         u = await self._user(user, "id")
-        data = await self._graph.call(
-            "GET",
+        items, more, _ = await self._graph.collect(
             "/auditLogs/signIns",
-            {
-                "$filter": f"userId eq '{u['id']}' and createdDateTime ge {_since(days)}",
-                "$top": str(_limit(limit)),
-            },
+            {"$filter": f"userId eq '{u['id']}' and createdDateTime ge {_since(days)}"},
+            _wanted(limit),
         )
         rows = []
-        for s in data.get("value", []):
+        for s in items:
             status = s.get("status") or {}
             place = s.get("location") or {}
             rows.append(
@@ -376,7 +418,7 @@ class Entra:
                     "client": s.get("clientAppUsed"),
                 }
             )
-        return _json(rows)
+        return _listing("sign_ins", rows, more)
 
     async def user_auth_methods(self, user: str) -> str:
         """How a user can sign in: the registered methods (authenticator app, phone,
@@ -396,26 +438,59 @@ class Entra:
         return _json(rows)
 
     async def find_groups(self, query: str, limit: int | None = None) -> str:
-        """Groups whose name, mail or description contain the words."""
+        """Groups whose name, mail or description contain the words. `complete` says
+        whether that is all of them; `list_groups` lists groups without words."""
         words = _words(query)
-        found = await self._graph.call(
-            "GET",
+        items, more, total = await self._graph.collect(
             "/groups",
             {
                 "$search": f'"displayName:{words}" OR "mail:{words}" OR "description:{words}"',
                 "$select": GROUP_FIELDS,
-                "$top": str(_limit(limit)),
                 "$count": "true",
             },
+            _wanted(limit),
             search=True,
         )
-        return _json([_group_row(g) for g in found.get("value", [])])
+        return _listing("groups", [_group_row(g) for g in items], more, total)
+
+    async def list_groups(
+        self,
+        kind: Literal["microsoft365", "security", "mail-enabled security", "distribution"]
+        | None = None,
+        dynamic: bool | None = None,
+        limit: int | None = None,
+    ) -> str:
+        """Every group of the tenant, by name, or only those of one `kind` and with
+        (`dynamic` true) or without (false) dynamic membership. `complete` says whether
+        that is all of them, `total` how many match in all."""
+        unified = "groupTypes/any(c:c eq 'Unified')"
+        where = {
+            None: [],
+            "microsoft365": [unified],
+            "security": ["securityEnabled eq true", "mailEnabled eq false", f"not {unified}"],
+            "mail-enabled security": [
+                "securityEnabled eq true",
+                "mailEnabled eq true",
+                f"not {unified}",
+            ],
+            "distribution": ["securityEnabled eq false", "mailEnabled eq true", f"not {unified}"],
+        }[kind]
+        if dynamic is not None:
+            rule = "groupTypes/any(c:c eq 'DynamicMembership')"
+            where.append(rule if dynamic else f"not {rule}")
+        params = {"$select": GROUP_FIELDS, "$count": "true", "$orderby": "displayName"}
+        if where:
+            params["$filter"] = " and ".join(where)
+        items, more, total = await self._graph.collect(
+            "/groups", params, _listed(limit), search=True
+        )
+        return _listing("groups", [_group_row(g) for g in items], more, total)
 
     async def get_group(self, group: str) -> str:
         """A group by id or exact name: kind, mail, description, owners and how many
         members it has."""
         g = await self._group(group)
-        owners, _ = await self._graph.collect(f"/groups/{_id(g['id'])}/owners", {}, 100)
+        owners, more, _ = await self._graph.collect(f"/groups/{_id(g['id'])}/owners", {}, 100)
         count = await self._count(f"/groups/{_id(g['id'])}/members")
         return _json(
             {
@@ -424,6 +499,7 @@ class Entra:
                 "membership_rule": g.get("membershipRule"),
                 "created": (g.get("createdDateTime") or "")[:10] or None,
                 "owners": [_member_row(o) for o in owners],
+                "owners_complete": not more,
                 "members": count,
             }
         )
@@ -436,7 +512,7 @@ class Entra:
         that is all of them."""
         g = await self._group(group)
         kind = "transitiveMembers" if indirect else "members"
-        items, more = await self._graph.collect(
+        items, more, _ = await self._graph.collect(
             f"/groups/{_id(g['id'])}/{kind}",
             {"$select": "id,displayName,userPrincipalName,mail"},
             _listed(limit),
@@ -446,22 +522,35 @@ class Entra:
     async def list_role_holders(self, role: str | None = None) -> str:
         """Who holds which Entra role now (Global Administrator, User Administrator,
         …); with `role`, only roles whose name contains it. Roles nobody holds are left
-        out. Eligible PIM assignments that are not activated are not shown."""
-        roles, _ = await self._graph.collect(
-            "/directoryRoles",
-            {"$expand": "members($select=id,displayName,userPrincipalName)"},
-            500,
-            sized=False,
+        out. Eligible PIM assignments that are not activated are not shown. A role
+        with `complete` false has more holders than shown."""
+        roles, _, _ = await self._graph.collect(
+            "/directoryRoles", {"$select": "id,displayName"}, 500, sized=False
+        )
+        wanted = [
+            r
+            for r in roles
+            if r.get("id") and (not role or role.lower() in (r.get("displayName") or "").lower())
+        ]
+        # Each role's members on their own: `$expand=members` gives only the first 20.
+        holders = await asyncio.gather(
+            *(
+                self._graph.collect(
+                    f"/directoryRoles/{_id(r['id'])}/members",
+                    {"$select": "id,displayName,userPrincipalName,mail"},
+                    _listed(None),
+                )
+                for r in wanted
+            )
         )
         rows = []
-        for r in roles:
-            name = r.get("displayName") or ""
-            if role and role.lower() not in name.lower():
-                continue
-            members = [_member_row(m) for m in r.get("members") or []]
+        for r, (members, more, _) in zip(wanted, holders, strict=True):
             if members:
-                rows.append({"role": name, "holders": members})
-        return _json(sorted(rows, key=lambda r: r["role"]))
+                row = {"role": r.get("displayName"), "holders": [_member_row(m) for m in members]}
+                if more:
+                    row["complete"] = False
+                rows.append(row)
+        return _json(sorted(rows, key=lambda r: r["role"] or ""))
 
     async def find_apps(self, query: str | None = None, limit: int | None = None) -> str:
         """App registrations whose name contains the words (all, without words), each
@@ -472,8 +561,8 @@ class Entra:
         if query and query.strip():
             params["$search"] = f'"displayName:{_words(query)}"'
             search = True
-        items, more = await self._graph.collect(
-            "/applications", params, _listed(limit) if not search else _limit(limit), search
+        items, more, _ = await self._graph.collect(
+            "/applications", params, _listed(limit) if not search else _wanted(limit), search
         )
         rows = [
             {
@@ -498,11 +587,11 @@ class Entra:
         if user:
             u = await self._user(user, "id")
             where += f" and initiatedBy/user/id eq '{u['id']}'"
-        data = await self._graph.call(
-            "GET", "/auditLogs/directoryAudits", {"$filter": where, "$top": str(_limit(limit))}
+        items, more, _ = await self._graph.collect(
+            "/auditLogs/directoryAudits", {"$filter": where}, _wanted(limit)
         )
         rows = []
-        for a in data.get("value", []):
+        for a in items:
             by = a.get("initiatedBy") or {}
             who = (by.get("user") or {}).get("userPrincipalName") or (by.get("app") or {}).get(
                 "displayName"
@@ -519,7 +608,7 @@ class Entra:
                     "result": a.get("result"),
                 }
             )
-        return _json(rows)
+        return _listing("changes", rows, more)
 
     # Writing (each approved by a human; Graph also checks the user's role)
 
@@ -717,11 +806,13 @@ class Entra:
 READING = [
     "whoami",
     "find_users",
+    "list_users",
     "get_user",
     "user_memberships",
     "user_sign_ins",
     "user_auth_methods",
     "find_groups",
+    "list_groups",
     "get_group",
     "group_members",
     "list_role_holders",

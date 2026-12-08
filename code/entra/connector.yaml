@@ -5,7 +5,8 @@
 description: >-
   Users, groups, Entra roles, sign-ins, authentication methods, app registrations and
   the audit log of the Microsoft Entra tenant, through Microsoft Graph, with the
-  signed-in user's own Entra rights: look up, change user profiles, block sign-in,
+  signed-in user's own Entra rights: look up and list all users and groups, change
+  user profiles, block sign-in,
   sign out everywhere, set managers, create, change and delete groups, add and remove
   members and owners.
 
@@ -32,11 +33,14 @@ settings:
       description: Offer only the tools that read; nothing in the tenant is changed.
     max_results:
       type: integer
-      title: Most search results per call
+      title: Search results unless asked for more
       default: 25
       minimum: 1
-      maximum: 100
+      maximum: 1000
       x-locked: true
+      description: >-
+        What a search, the sign-ins and the audit log give when the agent does not ask
+        for more; it may ask for up to the most items per listing.
     max_listed:
       type: integer
       title: Most items per listing
@@ -45,5 +49,6 @@ settings:
       maximum: 10000
       x-locked: true
       description: >-
-        Group members, memberships and app registrations are read page after page up
-        to here; a longer listing says that it stopped.
+        Every listing and search (users, groups, members, memberships, role holders,
+        app registrations, sign-ins, the audit log) is read page after page up to
+        here; a longer one says that it stopped and how many there are.

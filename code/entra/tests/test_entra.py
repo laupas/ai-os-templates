@@ -86,14 +86,15 @@ async def test_without_a_sign_in_nothing_is_called(graph) -> None:
 
 async def test_users_are_searched_with_consistency_eventual(graph) -> None:
     graph.answers["GET /users"] = (200, {"value": [{**ADA, "accountEnabled": True}]})
-    rows = json.loads(await _entra(graph).find_users('Ada "M', limit=500))
+    listed = json.loads(await _entra(graph).find_users('Ada "M'))
     request = graph.requests[0]
     assert request["consistency"] == "eventual" and request["auth"] == "Bearer tok"
     assert request["query"]["$search"] == (
         '"displayName:Ada M" OR "mail:Ada M" OR "userPrincipalName:Ada M"'
     )
     assert request["query"]["$top"] == "25"
-    assert rows == [
+    assert listed["complete"] is True
+    assert listed["users"] == [
         {
             "user_id": "u1",
             "name": "Ada Muster",
@@ -147,8 +148,8 @@ async def test_memberships_tell_groups_from_roles(graph) -> None:
     assert listed["memberships"][0]["kind"] == "security"
 
 
-def _member_pages(fake: FakeGraph, *sizes: int) -> None:
-    path = f"/groups/{GROUP_ID}/members"
+def _pages(fake: FakeGraph, path: str, *sizes: int, total: int | None = None) -> None:
+    """Pages of users at `path`, linked by `@odata.nextLink`; the first says `total`."""
     first = 0
     for number, size in enumerate(sizes):
         key = f"GET {path}" if number == 0 else f"GET {path}?$skiptoken={number}"
@@ -158,10 +159,105 @@ def _member_pages(fake: FakeGraph, *sizes: int) -> None:
                 for n in range(first, first + size)
             ]
         }
+        if number == 0 and total is not None:
+            page["@odata.count"] = total
         if number + 1 < len(sizes):
             page["@odata.nextLink"] = f"{fake.base}{path}?$skiptoken={number + 1}"
         fake.answers[key] = (200, page)
         first += size
+
+
+def _member_pages(fake: FakeGraph, *sizes: int) -> None:
+    _pages(fake, f"/groups/{GROUP_ID}/members", *sizes)
+
+
+async def test_a_search_follows_the_pages_and_says_how_many_there_are(graph) -> None:
+    _pages(graph, "/users", 100, 100, 100, total=300)
+    listed = json.loads(await _entra(graph).find_users("a", limit=250))
+    assert len(listed["users"]) == 250 and listed["complete"] is False
+    assert listed["total"] == 300 and "of 300" in listed["note"]
+    assert [r["query"].get("$top") for r in graph.requests] == ["100", None, None]
+    assert all(r["consistency"] == "eventual" for r in graph.requests)
+
+
+async def test_a_search_says_25_of_more_by_default(graph) -> None:
+    _pages(graph, "/groups", 25, 25, total=50)
+    listed = json.loads(await _entra(graph).find_groups("team"))
+    assert len(listed["groups"]) == 25 and listed["complete"] is False
+    assert "higher limit (at most 1000)" in listed["note"]
+
+
+async def test_all_users_are_listed_page_after_page(graph) -> None:
+    _pages(graph, "/users", 100, 100, 40, total=240)
+    listed = json.loads(await _entra(graph).list_users())
+    assert len(listed["users"]) == 240 and listed["complete"] is True
+    query = graph.requests[0]["query"]
+    assert "$filter" not in query and query["$orderby"] == "displayName"
+    assert query["$count"] == "true" and graph.requests[0]["consistency"] == "eventual"
+
+
+async def test_users_are_listed_by_department_and_kind(graph) -> None:
+    graph.answers["GET /users"] = (200, {"value": [ADA]})
+    await _entra(graph).list_users(department="R&D's", enabled=False, guests=True)
+    assert graph.requests[0]["query"]["$filter"] == (
+        "department eq 'R&D''s' and accountEnabled eq false and userType eq 'Guest'"
+    )
+
+
+async def test_a_listing_at_the_most_asks_to_narrow_it_down(graph, monkeypatch) -> None:
+    monkeypatch.setitem(entra.SETTINGS, "max_listed", 150)
+    _pages(graph, "/users", 100, 100, total=200)
+    listed = json.loads(await _entra(graph).list_users(limit=5000))
+    assert len(listed["users"]) == 150 and "narrow it down" in listed["note"]
+    assert "higher limit" not in listed["note"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "dynamic", "where"),
+    [
+        ("microsoft365", None, "groupTypes/any(c:c eq 'Unified')"),
+        (
+            "security",
+            False,
+            (
+                "securityEnabled eq true and mailEnabled eq false and "
+                "not groupTypes/any(c:c eq 'Unified') and "
+                "not groupTypes/any(c:c eq 'DynamicMembership')"
+            ),
+        ),
+        (
+            "distribution",
+            None,
+            (
+                "securityEnabled eq false and mailEnabled eq true and "
+                "not groupTypes/any(c:c eq 'Unified')"
+            ),
+        ),
+        (None, True, "groupTypes/any(c:c eq 'DynamicMembership')"),
+    ],
+)
+async def test_groups_are_listed_by_kind(graph, kind, dynamic, where) -> None:
+    graph.answers["GET /groups"] = (200, {"value": [TEAM]})
+    listed = json.loads(await _entra(graph).list_groups(kind=kind, dynamic=dynamic))
+    assert listed["groups"][0]["kind"] == "security"
+    assert graph.requests[0]["query"]["$filter"] == where
+    assert graph.requests[0]["consistency"] == "eventual"
+
+
+async def test_sign_ins_follow_the_pages(graph) -> None:
+    graph.answers["GET /users/u1"] = (200, ADA)
+    _pages(graph, "/auditLogs/signIns", 100, 100)
+    listed = json.loads(await _entra(graph).user_sign_ins("u1", limit=150))
+    assert len(listed["sign_ins"]) == 150 and listed["complete"] is False
+
+
+async def test_the_audit_log_says_when_it_is_all(graph) -> None:
+    graph.answers["GET /auditLogs/directoryAudits"] = (
+        200,
+        {"value": [{"activityDisplayName": "Add member to group", "result": "success"}]},
+    )
+    listed = json.loads(await _entra(graph).audit_log())
+    assert listed["complete"] is True and listed["changes"][0]["activity"] == "Add member to group"
 
 
 async def test_members_are_listed_page_after_page(graph) -> None:
@@ -207,17 +303,19 @@ async def test_two_groups_with_one_name_ask_for_the_id(graph) -> None:
         await _entra(graph).get_group("Team IT")
 
 
+ROLES = {
+    "value": [
+        {"id": "r1", "displayName": "User Administrator"},
+        {"id": "r2", "displayName": "Global Administrator"},
+        {"id": "r3", "displayName": "Groups Administrator"},
+    ]
+}
+
+
 async def test_role_holders_leave_out_empty_roles(graph) -> None:
-    graph.answers["GET /directoryRoles"] = (
-        200,
-        {
-            "value": [
-                {"displayName": "User Administrator", "members": []},
-                {"displayName": "Global Administrator", "members": [ADA]},
-            ]
-        },
-    )
-    rows = json.loads(await _entra(graph).list_role_holders("global"))
+    graph.answers["GET /directoryRoles"] = (200, ROLES)
+    graph.answers["GET /directoryRoles/r2/members"] = (200, {"value": [ADA]})
+    rows = json.loads(await _entra(graph).list_role_holders("admin"))
     assert rows == [
         {
             "role": "Global Administrator",
@@ -227,6 +325,18 @@ async def test_role_holders_leave_out_empty_roles(graph) -> None:
         }
     ]
     assert "$top" not in graph.requests[0]["query"]
+    assert "$expand" not in graph.requests[0]["query"]
+
+
+async def test_role_holders_are_read_past_twenty(graph) -> None:
+    graph.answers["GET /directoryRoles"] = (200, ROLES)
+    _pages(graph, "/directoryRoles/r2/members", 100, 30)
+    rows = json.loads(await _entra(graph).list_role_holders("global"))
+    assert len(rows[0]["holders"]) == 130 and "complete" not in rows[0]
+    assert {r["key"] for r in graph.requests} == {
+        "GET /directoryRoles",
+        "GET /directoryRoles/r2/members",
+    }
 
 
 async def test_apps_show_the_secrets_running_out_first(graph) -> None:

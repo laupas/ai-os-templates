@@ -22,7 +22,7 @@ shared_fallback: false
 store:
   title: Microsoft Entra ID
   category: Microsoft
-  version: "1.0.0"
+  version: "1.1.0"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/graph/api/resources/azure-ad-overview
@@ -43,8 +43,9 @@ store:
     without an admin role looks people and groups up; a User or Groups Administrator
     changes them; nobody gets more than they have in the Entra admin center.
 
-    It finds and reads users (profile, manager, groups and roles, sign-ins,
-    authentication methods), groups (owners, members, also nested), who holds which
+    It finds, lists and reads users (all of them or by department, job title, state
+    or guests; profile, manager, groups and roles, sign-ins, authentication
+    methods), groups (all of them or by kind; owners, members, also nested), who holds which
     Entra role, app registrations with the expiry of their secrets and certificates,
     and the directory audit log. It changes user profiles, blocks or allows sign-in,
     signs a user out everywhere, sets managers, and creates, changes and deletes

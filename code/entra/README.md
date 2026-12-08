@@ -14,16 +14,18 @@ User or Groups Administrator changes them. The server stores nothing.
 | file | what |
 |---|---|
 | `connector.yaml` | the manifest: approvals for every change, settings (`read_only`, limits) |
-| `server.py` | the MCP server: 12 tools that read, 8 that change |
+| `server.py` | the MCP server: 14 tools that read, 8 that change |
 | `agents/entra.md` | an agent for it, added with the connector |
 | `tests/` | its tests, against a fake Graph |
 
 ## Tools
 
-Reading: `whoami` (the user's own active roles), `find_users`, `get_user` (profile,
+Reading: `whoami` (the user's own active roles), `find_users`, `list_users` (all
+users, or by department, job title, enabled, guests), `get_user` (profile,
 state, manager), `user_memberships` (groups and roles, `indirect` for nested),
 `user_sign_ins` (last 1 to 30 days; needs Entra ID P1), `user_auth_methods` (which
-methods, never secrets), `find_groups`, `get_group` (owners, member count),
+methods, never secrets), `find_groups`, `list_groups` (all groups, or by kind and
+dynamic membership), `get_group` (owners, member count),
 `group_members`, `list_role_holders`, `find_apps` (secrets and certificates with the
 days left), `audit_log` (directory changes, optionally by one user).
 
@@ -37,9 +39,12 @@ out on purpose: they belong in the Entra admin center, where PIM and its approva
 apply.
 
 Users are given by id, user principal name or mail address; groups by id or exact
-name. Listings follow Graph's pages (`@odata.nextLink`, only to the Graph address:
-the token goes nowhere else) up to `max_listed` items (1000, locked) and answer
-`complete`; searches take at most `max_results` (25, locked).
+name. Every listing, search and log follows Graph's pages (`@odata.nextLink`, only
+to the Graph address: the token goes nowhere else) up to `max_listed` items (1000,
+locked) and answers `complete`, and `total` when Graph counts. Searches, sign-ins
+and the audit log give `max_results` (25, locked) unless the agent asks for more;
+listings give up to `max_listed`. Role holders are read role by role, not through
+`$expand`, which stops at 20.
 
 ## The connector
 
