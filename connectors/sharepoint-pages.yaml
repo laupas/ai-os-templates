@@ -1,0 +1,80 @@
+description: SharePoint site pages with any web part, iframes (Embed) included, of each user's own Microsoft 365 account, through SharePoint's REST API
+config:
+  code: sharepoint-pages
+  oauth:
+    authorization_endpoint: https://login.microsoftonline.com/${M365_TENANT_ID}/oauth2/v2.0/authorize
+    token_endpoint: https://login.microsoftonline.com/${M365_TENANT_ID}/oauth2/v2.0/token
+    client_id: ${M365_CLIENT_ID}
+    client_secret: ${M365_CLIENT_SECRET}
+    scopes:
+    - https://${SHAREPOINT_HOST}/AllSites.Write
+    - offline_access
+enabled: true
+sign_in: per_user
+shared_fallback: false
+store:
+  title: SharePoint pages (with embeds)
+  category: Microsoft
+  version: "1.0.0"
+  author: ai-os templates
+  license: MIT
+  homepage: https://learn.microsoft.com/en-us/sharepoint/dev/sp-add-ins/get-to-know-the-sharepoint-rest-service
+  tags:
+  - microsoft
+  - sharepoint
+  - pages
+  - embed
+  - oauth
+  - code-connector
+  notes: |
+    A **code connector** for SharePoint **site pages** with any web part, **iframes
+    (Embed) included**. Microsoft Graph, which the SharePoint connector uses, creates
+    pages only with a fixed list of web parts and no Embed; this one talks to
+    SharePoint's own REST API, the way PnP does. Its sign-in is for SharePoint, not
+    for Graph, so it is a connector of its own beside the SharePoint connector; every
+    user signs in with their own work account and edits only the sites they may edit.
+
+    An agent builds a page from sections (one, two or three columns, a third and two
+    thirds, full width; with a background emphasis) holding text, embedded pages
+    (an address or an `<iframe>`), and any web part: pictures, buttons, quick links,
+    embedded documents, YouTube and more. Pages start as drafts; creating, changing
+    and publishing are each approved by a human. Installing it copies
+    `code/sharepoint-pages/` into your configuration repository; the
+    `sharepoint-pages` agent is a Store item of its own. Read the code first: it runs inside your installation.
+
+    It uses the same Entra app registration as the Outlook and SharePoint
+    connectors. Add to it once:
+
+    1. **API permissions, Add a permission, SharePoint** (not Microsoft Graph),
+       **Delegated**: `AllSites.Write`. **Grant admin consent** if your tenant does
+       not let users consent themselves.
+    2. The redirect URI `https://<your ai-os address>/api/oauth/callback` is the
+       same as for the other connectors.
+    3. Fill in the SharePoint host (e.g. `contoso.sharepoint.com`) below; the tenant
+       id, client id and secret are the ones the other connectors use.
+
+    An iframe shows only if its address is allowed on the site: **Site settings,
+    HTML Field Security** lists the domains contributors may embed. Your own
+    SharePoint, YouTube, Microsoft Stream and Power BI are usually on it; add others
+    there, or SharePoint leaves the embed empty.
+  variables:
+  - variable: M365_TENANT_ID
+    label: Entra tenant id
+    hint: 'Entra admin center, the app registration, Overview: Directory (tenant) ID.'
+    secret: false
+    required: true
+  - variable: M365_CLIENT_ID
+    label: Entra client id
+    hint: 'The app registration, Overview: Application (client) ID.'
+    secret: false
+    required: true
+  - variable: M365_CLIENT_SECRET
+    label: Entra client secret
+    hint: 'The app registration, Certificates & secrets: the value of a client secret.'
+    secret: true
+    required: true
+  - variable: SHAREPOINT_HOST
+    label: SharePoint host
+    hint: 'Your tenant''s SharePoint address without https://, e.g. contoso.sharepoint.com.'
+    secret: false
+    required: true

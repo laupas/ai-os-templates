@@ -1,0 +1,49 @@
+# SharePoint site pages through SharePoint's own REST API, in the account of whoever
+# the turn is for: pages with any web part, iframes (Embed) included, which
+# Microsoft Graph cannot make. ai-os signs each user in with the connector's
+# `oauth:` client for SharePoint (not Graph) and hands the server that user's token
+# as AIOS_ACCESS_TOKEN; the server sends it to SHAREPOINT_HOST only.
+description: >-
+  SharePoint site pages with any web part, iframes (Embed) included, through
+  SharePoint's REST API: list and read pages, create and change them in sections and
+  columns with text, embedded pages, pictures, buttons, links and files, and publish
+  them.
+
+variables:
+- variable: SHAREPOINT_HOST
+  label: SharePoint host
+  hint: 'Your tenant''s SharePoint address without https://, e.g. contoso.sharepoint.com.'
+  placeholder: contoso.sharepoint.com
+  secret: false
+  required: true
+
+# Everything that writes is approved by a human.
+approval:
+  always:
+  - create_page
+  - update_page
+  - publish_page
+
+settings:
+  type: object
+  properties:
+    read_only:
+      type: boolean
+      title: Read only
+      default: false
+      x-locked: true
+      description: Offer only the tools that read; no page is created, changed or published.
+    max_listed:
+      type: integer
+      title: Most pages listed
+      default: 500
+      minimum: 1
+      maximum: 5000
+      x-locked: true
+    max_text_chars:
+      type: integer
+      title: Longest page text read
+      default: 40000
+      minimum: 1000
+      maximum: 400000
+      x-unit: characters
