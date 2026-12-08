@@ -17,7 +17,7 @@ shared_fallback: false
 store:
   title: SharePoint and OneDrive
   category: Microsoft
-  version: "1.3.0"
+  version: "1.4.0"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/graph/api/resources/sharepoint
@@ -36,8 +36,9 @@ store:
 
     It searches SharePoint and OneDrive, browses libraries, reads PDF, Word, Excel,
     PowerPoint and text files (also the old .doc, .xls and .ppt) and looks at pictures,
-    reads lists, uploads text files, moves and renames files and folders, and adds or
-    changes list items, each approved by a human. Reading PDFs needs an ai-os from
+    reads lists and site pages, uploads text files, moves and renames files and
+    folders, adds or changes list items, and creates, changes and publishes site
+    pages, each approved by a human. Reading PDFs needs an ai-os from
     2026-11-26 or later. Installing it copies
     `code/sharepoint/` into your configuration repository and adds the `sharepoint`
     agent. Read the code first: it runs inside your installation.

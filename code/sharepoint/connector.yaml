@@ -6,11 +6,20 @@ description: >-
   SharePoint sites, document libraries and lists, and OneDrive, of the signed-in
   Microsoft 365 account, through Microsoft Graph: search, browse, read PDF (scanned
   pages too), Word, Excel, PowerPoint, text files and pictures, upload text files, move
-  and rename files and folders, add and change list items.
+  and rename files and folders, add and change list items, read, create, change and
+  publish site pages.
 
 # Everything that writes is approved by a human.
 approval:
-  always: [upload_text_file, move_item, rename_item, create_list_item, update_list_item]
+  always:
+  - upload_text_file
+  - move_item
+  - rename_item
+  - create_list_item
+  - update_list_item
+  - create_page
+  - update_page
+  - publish_page
 
 settings:
   type: object

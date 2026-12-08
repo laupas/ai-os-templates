@@ -12,7 +12,7 @@ sees exactly what the user may see. The server stores nothing.
 | file | what |
 |---|---|
 | `connector.yaml` | the manifest: approvals for every write, settings (`read_only`, limits) |
-| `server.py` | the MCP server: 7 tools that read, 5 that write |
+| `server.py` | the MCP server: 9 tools that read, 8 that write |
 | `agents/sharepoint.md` | an agent for it, added with the connector |
 | `tests/` | its tests, against a fake Graph |
 
@@ -20,7 +20,7 @@ sees exactly what the user may see. The server stores nothing.
 
 Reading: `search` (files by name and content, sites, list items; Microsoft Search
 syntax), `get_site`, `list_libraries`, `list_folder`, `read_file`, `list_lists`,
-`list_list_items`.
+`list_list_items`, `list_pages`, `read_page` (a page's text, section by section).
 
 Graph hands out folders and lists in pages. `list_folder` and `list_list_items` follow
 the pages (`@odata.nextLink`, only to the Graph address: the token goes nowhere else)
@@ -30,7 +30,8 @@ locked) per call and answers `results`, `total` and, when more are left,
 `next_offset` to pass as `offset`.
 
 Writing, each approved by a human first: `upload_text_file`, `move_item` (within one
-library), `rename_item`, `create_list_item`, `update_list_item`. None of them replaces
+library), `rename_item`, `create_list_item`, `update_list_item`, `create_page`,
+`update_page`, `publish_page`. None of them replaces
 an existing item unless asked to (only `upload_text_file` can be). With the setting `read_only` (locked: only an administrator
 changes it) none of these is offered.
 
@@ -51,6 +52,19 @@ A picture (PNG, JPEG, GIF, WebP, up to 5 MB) goes to the agent as the picture it
 so the model sees it. Other kinds give only their details and link. Files above
 `max_file_mb` are not downloaded. PDFs need an ai-os from 2026-11-26 or later,
 scanned pages one that brings pypdfium2 along; an older one says it cannot show them.
+
+## Site pages
+
+`create_page` makes a modern page in the site's Site Pages through Graph's pages API:
+the title, then one full-width section per HTML fragment, each a text web part. It
+starts as a draft only its author sees; `publish_page` makes it visible.
+`update_page` changes the title or replaces the whole content (again a draft until
+published). A text web part keeps only simple HTML (h2 to h4, paragraphs, lists,
+tables, links, bold and italic, quotes, code); the server refuses anything else, such
+as script, style, svg, img or a `style` attribute, instead of letting SharePoint
+drop it unseen. An HTML report with charts belongs in a library as a file
+(`upload_text_file`), not on a page. No extra permission: `Sites.ReadWrite.All`
+covers pages.
 
 ## The connector
 

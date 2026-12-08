@@ -502,6 +502,120 @@ async def test_list_items_show_their_own_fields(graph) -> None:
     }
 
 
+SITE_PAGES = "/sites/s1/pages/microsoft.graph.sitePage"
+
+
+def test_page_html_keeps_to_what_sharepoint_keeps() -> None:
+    sharepoint.check_page_html(['<h2>Q3</h2><p>See <a href="x">this</a>.</p><table><tr><td>1'])
+    with pytest.raises(sharepoint.GraphError, match="<script>, <svg>"):
+        sharepoint.check_page_html(["<p>x</p>", "<svg></svg><script>1</script>"])
+    with pytest.raises(sharepoint.GraphError, match="style"):
+        sharepoint.check_page_html(['<p style="color:red">x</p>'])
+    with pytest.raises(sharepoint.GraphError, match="at least one section"):
+        sharepoint.check_page_html(["  "])
+
+
+def test_a_page_name_comes_from_its_title() -> None:
+    assert sharepoint.page_name('Report: Q3/2026 "final"') == "Report Q32026 final.aspx"
+    with pytest.raises(sharepoint.GraphError, match="title"):
+        sharepoint.page_name("???")
+
+
+async def test_pages_are_listed_with_their_state(graph) -> None:
+    graph.answers[f"GET {SITE_PAGES}"] = (
+        200,
+        {
+            "value": [
+                {
+                    "id": "p1",
+                    "title": "Home",
+                    "name": "Home.aspx",
+                    "publishingState": {"level": "published"},
+                    "webUrl": "https://x/SitePages/Home.aspx",
+                }
+            ]
+        },
+    )
+    listed = json.loads(await _sp(graph).list_pages("s1"))
+    assert listed["complete"] is True
+    assert listed["pages"][0]["page_id"] == "p1" and listed["pages"][0]["state"] == "published"
+    assert "$top" not in graph.requests[0]["query"]
+
+
+async def test_a_page_is_read_as_text_with_other_web_parts_named(graph) -> None:
+    graph.answers["GET /sites/s1/pages/p1/microsoft.graph.sitePage"] = (
+        200,
+        {
+            "id": "p1",
+            "title": "Q3",
+            "canvasLayout": {
+                "horizontalSections": [
+                    {
+                        "columns": [
+                            {
+                                "webparts": [
+                                    {"innerHtml": "<h2>Result</h2><p>Up &amp; fine</p>"},
+                                    {"webPartType": "x", "data": {"title": "Image"}},
+                                ]
+                            }
+                        ]
+                    }
+                ],
+                "verticalSection": {"webparts": [{"innerHtml": "<p>Side</p>"}]},
+            },
+        },
+    )
+    page = json.loads(await _sp(graph).read_page("s1", "p1"))
+    assert graph.requests[0]["query"] == {"$expand": "canvasLayout"}
+    assert page["text"] == "Result\nUp & fine\n\n[web part: Image]\n\nSide"
+
+
+async def test_a_page_is_created_as_a_draft_of_text_sections(graph) -> None:
+    graph.answers["POST /sites/s1/pages"] = (
+        201,
+        {"id": "p9", "title": "Q3", "publishingState": {"level": "checkout"}},
+    )
+    created = json.loads(
+        await _sp(graph).create_page("s1", "Q3 report", ["<h2>A</h2>", " ", "<p>B</p>"])
+    )
+    body = graph.requests[0]["body"]
+    assert body["@odata.type"] == "#microsoft.graph.sitePage"
+    assert body["name"] == "Q3 report.aspx" and body["pageLayout"] == "article"
+    sections = body["canvasLayout"]["horizontalSections"]
+    assert [s["columns"][0]["webparts"][0]["innerHtml"] for s in sections] == [
+        "<h2>A</h2>",
+        "<p>B</p>",
+    ]
+    assert sections[0]["columns"][0]["webparts"][0]["@odata.type"] == (
+        "#microsoft.graph.textWebPart"
+    )
+    assert created["page_id"] == "p9"
+
+
+async def test_a_page_with_html_sharepoint_drops_is_not_sent(graph) -> None:
+    with pytest.raises(sharepoint.GraphError, match="<img>"):
+        await _sp(graph).create_page("s1", "x", ['<p>a</p><img src="y">'])
+    assert graph.requests == []
+
+
+async def test_a_page_is_updated_and_published(graph) -> None:
+    path = "/sites/s1/pages/p1/microsoft.graph.sitePage"
+    graph.answers[f"GET {path}"] = (200, {"id": "p1", "publishingState": {"level": "published"}})
+    await _sp(graph).update_page("s1", "p1", sections=["<p>new</p>"])
+    published = json.loads(await _sp(graph).publish_page("s1", "p1"))
+    patch = graph.requests[0]
+    assert patch["key"] == f"PATCH {path}"
+    assert "title" not in patch["body"] and "canvasLayout" in patch["body"]
+    assert graph.requests[2]["key"] == f"POST {path}/publish"
+    assert published["state"] == "published"
+
+
+async def test_an_update_without_changes_calls_nothing(graph) -> None:
+    with pytest.raises(sharepoint.GraphError, match="what to change"):
+        await _sp(graph).update_page("s1", "p1")
+    assert graph.requests == []
+
+
 async def _tools(settings: dict) -> list[str]:
     params = StdioServerParameters(
         command=sys.executable,

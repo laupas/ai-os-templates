@@ -20,8 +20,10 @@ import os
 import re
 import struct
 import sys
+import uuid
 import zipfile
 import zlib
+from html.parser import HTMLParser
 from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 from xml.etree import ElementTree
@@ -238,6 +240,122 @@ def _item_row(item: dict) -> dict:
         "modified": (item.get("lastModifiedDateTime") or "")[:16] or None,
         "modified_by": _by(item),
         "link": item.get("webUrl"),
+    }
+
+
+# Site pages
+
+
+PAGE_TAGS = {
+    "h2", "h3", "h4", "p", "br", "hr", "strong", "b", "em", "i", "u", "s", "strike", "sup",
+    "sub", "a", "ul", "ol", "li", "blockquote", "pre", "code", "table", "thead", "tbody",
+    "tfoot", "tr", "th", "td", "caption", "span", "div",
+}  # fmt: skip
+"""What SharePoint's text web part keeps. It drops anything else without a word."""
+PAGE_ATTRIBUTES = {"href", "title", "colspan", "rowspan"}
+SITE_PAGE = "microsoft.graph.sitePage"
+
+
+class _PageHtml(HTMLParser):
+    """Collects the tags and attributes a section uses, and its text."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tags: set[str] = set()
+        self.attributes: set[str] = set()
+        self.text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tags.add(tag)
+        self.attributes.update(name for name, _ in attrs)
+        if tag in ("p", "br", "li", "tr", "h2", "h3", "h4", "div", "blockquote", "hr"):
+            self.text.append("\n")
+        elif tag in ("td", "th"):
+            self.text.append("\t")
+
+    def handle_data(self, data: str) -> None:
+        self.text.append(data)
+
+
+def page_text(html: str) -> str:
+    """A section's HTML as plain text, one line per paragraph, cell by tab."""
+    parser = _PageHtml()
+    parser.feed(html)
+    text = "".join(parser.text)
+    return re.sub(r"\n\s*\n+", "\n\n", text).strip()
+
+
+def check_page_html(sections: list[str]) -> None:
+    """Refuses HTML the text web part would strip, so nothing is lost unseen."""
+    if not sections or not any(s.strip() for s in sections):
+        raise GraphError("a page needs at least one section with content")
+    tags: set[str] = set()
+    attributes: set[str] = set()
+    for section in sections:
+        parser = _PageHtml()
+        parser.feed(section)
+        tags |= parser.tags
+        attributes |= parser.attributes
+    wrong = sorted(tags - PAGE_TAGS)
+    if wrong:
+        raise GraphError(
+            "a SharePoint page keeps only simple HTML: "
+            + ", ".join(f"<{t}>" for t in wrong)
+            + " would be dropped. Use h2 to h4, p, lists, tables, links, strong, em, "
+            "blockquote, pre and code; no script, style, svg, img, h1 or forms."
+        )
+    extra = sorted(attributes - PAGE_ATTRIBUTES)
+    if extra:
+        raise GraphError(
+            "a SharePoint page drops these attributes: " + ", ".join(extra) + " (no style "
+            "or class; only href, title, colspan and rowspan)"
+        )
+
+
+def canvas(sections: list[str]) -> dict[str, Any]:
+    """The page body: one full-width section per HTML fragment, each a text web part."""
+    return {
+        "horizontalSections": [
+            {
+                "id": str(number),
+                "layout": "oneColumn",
+                "emphasis": "none",
+                "columns": [
+                    {
+                        "id": "1",
+                        "width": 12,
+                        "webparts": [
+                            {
+                                "@odata.type": "#microsoft.graph.textWebPart",
+                                "id": str(uuid.uuid4()),
+                                "innerHtml": html,
+                            }
+                        ],
+                    }
+                ],
+            }
+            for number, html in enumerate((s for s in sections if s.strip()), start=1)
+        ]
+    }
+
+
+def page_name(title: str) -> str:
+    """A file name for a page, from its title: `Quarterly Report 2026.aspx`."""
+    name = re.sub(r'[\\/:*?"<>|#%{}~&]', "", title).strip(" .")
+    if not name:
+        raise GraphError("give the page a title with letters in it")
+    return name[:120] + ".aspx"
+
+
+def _page_row(page: dict) -> dict:
+    return {
+        "page_id": page.get("id"),
+        "title": page.get("title"),
+        "name": page.get("name"),
+        "state": (page.get("publishingState") or {}).get("level"),
+        "modified": (page.get("lastModifiedDateTime") or "")[:16] or None,
+        "modified_by": _by(page),
+        "link": page.get("webUrl"),
     }
 
 
@@ -621,6 +739,39 @@ class SharePoint:
             more,
         )
 
+    async def list_pages(self, site_id: str, limit: int | None = None) -> str:
+        """A site's pages (the Site Pages library): title, page_id, whether published
+        or a draft, and link. `complete` says whether that is all of them."""
+        pages, more = await self._graph.collect(
+            f"/sites/{_id(site_id)}/pages/{SITE_PAGE}", {}, _listed(limit), sized=False
+        )
+        return _listing("pages", [_page_row(p) for p in pages], more)
+
+    async def read_page(self, site_id: str, page_id: str) -> str:
+        """A page's title, state and content as text, section by section. Web parts
+        other than text (pictures, lists, embeds) are named, not read."""
+        page = await self._graph.call(
+            "GET",
+            f"/sites/{_id(site_id)}/pages/{_id(page_id)}/{SITE_PAGE}",
+            {"$expand": "canvasLayout"},
+        )
+        parts: list[str] = []
+        layout = page.get("canvasLayout") or {}
+        sections = list(layout.get("horizontalSections") or [])
+        if layout.get("verticalSection"):
+            sections.append(layout["verticalSection"])
+        for section in sections:
+            for column in section.get("columns") or [section]:
+                for part in column.get("webparts") or []:
+                    if "innerHtml" in part:
+                        text = page_text(part.get("innerHtml") or "")
+                        if text:
+                            parts.append(text)
+                    else:
+                        kind = (part.get("data") or {}).get("title") or part.get("webPartType")
+                        parts.append(f"[web part: {kind or 'not text'}]")
+        return _json({**_page_row(page), "text": _cut("\n\n".join(parts))})
+
     # Writing
 
     async def upload_text_file(
@@ -692,6 +843,59 @@ class SharePoint:
         )
         return _json({k: v for k, v in changed.items() if not k.startswith("@")})
 
+    async def create_page(self, site_id: str, title: str, sections: list[str]) -> str:
+        """Creates a page in the site's Site Pages as a draft: the title, then one
+        full-width block per entry of `sections`, each simple HTML (h2 to h4, p, ul,
+        ol, li, table, a, strong, em, blockquote, pre, code). Only the author sees a
+        draft: publish_page makes it visible. A human approves it first."""
+        check_page_html(sections)
+        created = await self._graph.call(
+            "POST",
+            f"/sites/{_id(site_id)}/pages",
+            body={
+                "@odata.type": f"#{SITE_PAGE}",
+                "name": page_name(title),
+                "title": title,
+                "pageLayout": "article",
+                "showComments": True,
+                "showRecommendedPages": False,
+                "titleArea": {"layout": "plain", "showAuthor": True, "textAlignment": "left"},
+                "canvasLayout": canvas(sections),
+            },
+        )
+        return _json(_page_row(created))
+
+    async def update_page(
+        self,
+        site_id: str,
+        page_id: str,
+        title: str | None = None,
+        sections: list[str] | None = None,
+    ) -> str:
+        """Changes a page's title, or replaces its whole content with `sections` (as
+        in create_page; every web part on it is replaced, pictures too). The change is
+        a draft until publish_page. A human approves it first."""
+        body: dict[str, Any] = {"@odata.type": f"#{SITE_PAGE}"}
+        if title:
+            body["title"] = title
+        if sections is not None:
+            check_page_html(sections)
+            body["canvasLayout"] = canvas(sections)
+        if len(body) == 1:
+            raise GraphError("say what to change: title or sections")
+        path = f"/sites/{_id(site_id)}/pages/{_id(page_id)}/{SITE_PAGE}"
+        await self._graph.call("PATCH", path, body=body)
+        page = await self._graph.call("GET", path)
+        return _json(_page_row(page))
+
+    async def publish_page(self, site_id: str, page_id: str) -> str:
+        """Publishes a page's current draft, so everybody who may open the site sees
+        it. A human approves it first."""
+        path = f"/sites/{_id(site_id)}/pages/{_id(page_id)}/{SITE_PAGE}"
+        await self._graph.call("POST", f"{path}/publish")
+        page = await self._graph.call("GET", path)
+        return _json(_page_row(page))
+
     @staticmethod
     def _site_path(site: str) -> str:
         if not site.startswith("https://"):
@@ -709,8 +913,19 @@ READING = [
     "read_file",
     "list_lists",
     "list_list_items",
+    "list_pages",
+    "read_page",
 ]
-WRITING = ["upload_text_file", "move_item", "rename_item", "create_list_item", "update_list_item"]
+WRITING = [
+    "upload_text_file",
+    "move_item",
+    "rename_item",
+    "create_list_item",
+    "update_list_item",
+    "create_page",
+    "update_page",
+    "publish_page",
+]
 
 
 def server(sharepoint: SharePoint) -> MCPServer:
