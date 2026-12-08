@@ -22,6 +22,13 @@ Reading: `search` (files by name and content, sites, list items; Microsoft Searc
 syntax), `get_site`, `list_libraries`, `list_folder`, `read_file`, `list_lists`,
 `list_list_items`.
 
+Graph hands out folders and lists in pages. `list_folder` and `list_list_items` follow
+the pages (`@odata.nextLink`, only to the Graph address: the token goes nowhere else)
+up to `max_listed` items (1000, locked), and answer `{"items": [...], "complete": …}`;
+when `complete` is false, a `note` says so. `search` takes at most `max_results` (25,
+locked) per call and answers `results`, `total` and, when more are left,
+`next_offset` to pass as `offset`.
+
 Writing, each approved by a human first: `upload_text_file`, `move_item` (within one
 library), `rename_item`, `create_list_item`, `update_list_item`. None of them replaces
 an existing item unless asked to (only `upload_text_file` can be). With the setting `read_only` (locked: only an administrator

@@ -162,8 +162,8 @@ def test_a_broken_office_file_is_an_error_not_a_crash() -> None:
 
 
 class FakeGraph:
-    """Records each request and answers from `answers`, keyed by method and raw path.
-    A file's content is a redirect to `/download` on another server, as Graph does."""
+    """Records each request and answers from `answers`, keyed by method and raw path
+    (with the query, when an answer is keyed so, else without). A file's content is a redirect to `/download` on another server, as Graph does."""
 
     def __init__(self) -> None:
         self.requests: list[dict] = []
@@ -191,7 +191,8 @@ class FakeGraph:
         )
         if key.endswith("/content") and request.method == "GET":
             raise web.HTTPFound(str(self.files.make_url("/download")))
-        status, answer = self.answers.get(key, (200, {}))
+        with_query = f"{request.method} {request.rel_url.raw_path_qs}"
+        status, answer = self.answers.get(with_query) or self.answers.get(key, (200, {}))
         return web.json_response(answer, status=status)
 
     async def _download(self, request: web.Request) -> web.Response:
@@ -244,9 +245,11 @@ async def test_search_finds_files_with_their_summary(graph) -> None:
             ]
         },
     )
-    rows = json.loads(await _sp(graph).search("budget filetype:xlsx", limit=500))
+    found = json.loads(await _sp(graph).search("budget filetype:xlsx", limit=500))
+    rows = found["results"]
     request = graph.requests[0]["body"]["requests"][0]
     assert request["entityTypes"] == ["driveItem"] and request["size"] == 25
+    assert request["from"] == 0 and "next_offset" not in found
     assert rows[0]["item_id"] == "i1" and rows[0]["drive_id"] == "d1"
     assert rows[0]["summary"] == "the budget for 2027"
 
@@ -261,6 +264,98 @@ async def test_a_folder_is_listed_by_path_and_onedrive_without_a_drive(graph) ->
     await _sp(graph).list_folder()
     assert graph.requests[0]["key"] == "GET /drives/d1/root:/Projects/2026:/children"
     assert graph.requests[1]["key"] == "GET /me/drive/root/children"
+
+
+def _files(first: int, count: int) -> list[dict]:
+    return [
+        {"id": f"i{n}", "name": f"f{n:03}.pdf", "file": {}} for n in range(first, first + count)
+    ]
+
+
+CHILDREN = "GET /drives/d1/root:/2026/10:/children"
+
+
+def _pages(fake: FakeGraph, *sizes: int) -> None:
+    """The folder 2026/10 in pages of the given sizes, linked by @odata.nextLink."""
+    base = str(fake.server.make_url("")).rstrip("/")
+    first = 0
+    for number, size in enumerate(sizes):
+        key = CHILDREN if number == 0 else f"{CHILDREN}?$skiptoken=p{number}"
+        page: dict = {"value": _files(first, size)}
+        if number + 1 < len(sizes):
+            page["@odata.nextLink"] = (
+                f"{base}/drives/d1/root:/2026/10:/children?$skiptoken=p{number + 1}"
+            )
+        fake.answers[key] = (200, page)
+        first += size
+
+
+async def test_a_folder_is_listed_page_after_page_to_the_end(graph) -> None:
+    _pages(graph, 28, 28, 9)
+    listed = json.loads(await _sp(graph).list_folder("d1", "2026/10"))
+    assert [i["item_id"] for i in listed["items"]] == [f"i{n}" for n in range(65)]
+    assert listed["complete"] is True
+    assert len(graph.requests) == 3
+    assert graph.requests[0]["query"] == {"$top": "200"}
+    assert graph.requests[2]["query"] == {"$skiptoken": "p2"}
+    assert all(r["auth"] == "Bearer tok" for r in graph.requests)
+
+
+async def test_a_folder_larger_than_the_limit_says_it_is_incomplete(graph) -> None:
+    _pages(graph, 28, 28, 9)
+    listed = json.loads(await _sp(graph).list_folder("d1", "2026/10", limit=30))
+    assert len(listed["items"]) == 30 and listed["complete"] is False
+    assert "there are more" in listed["note"]
+    assert len(graph.requests) == 2
+
+
+async def test_the_listing_limit_is_the_setting_at_most(graph, monkeypatch) -> None:
+    monkeypatch.setitem(sharepoint.SETTINGS, "max_listed", 50)
+    _pages(graph, 28, 28, 9)
+    listed = json.loads(await _sp(graph).list_folder("d1", "2026/10", limit=5000))
+    assert len(listed["items"]) == 50 and listed["complete"] is False
+    assert "at most 50" in listed["note"]
+
+
+async def test_a_next_page_on_another_host_gets_no_token(graph) -> None:
+    graph.answers[CHILDREN] = (
+        200,
+        {"value": _files(0, 2), "@odata.nextLink": "https://elsewhere.example/steal?x=1"},
+    )
+    with pytest.raises(sharepoint.GraphError, match="another address"):
+        await _sp(graph).list_folder("d1", "2026/10")
+    assert len(graph.requests) == 1
+
+
+async def test_list_items_are_listed_page_after_page(graph) -> None:
+    base = str(graph.server.make_url("")).rstrip("/")
+    items = "GET /sites/s1/lists/l1/items"
+    graph.answers[items] = (
+        200,
+        {
+            "value": [{"id": "1", "fields": {"Title": "a"}}],
+            "@odata.nextLink": f"{base}/sites/s1/lists/l1/items?$skiptoken=2",
+        },
+    )
+    graph.answers[f"{items}?$skiptoken=2"] = (200, {"value": [{"id": "2", "fields": {}}]})
+    listed = json.loads(await _sp(graph).list_list_items("s1", "l1"))
+    assert [i["item_id"] for i in listed["items"]] == ["1", "2"] and listed["complete"]
+    assert graph.requests[0]["query"] == {"$expand": "fields", "$top": "200"}
+
+
+async def test_search_pages_on_with_an_offset(graph) -> None:
+    hits = [{"resource": {"id": f"i{n}", "name": f"f{n}", "file": {}}} for n in range(25)]
+    graph.answers["POST /search/query"] = (
+        200,
+        {
+            "value": [
+                {"hitsContainers": [{"hits": hits, "total": 70, "moreResultsAvailable": True}]}
+            ]
+        },
+    )
+    found = json.loads(await _sp(graph).search("invoice", offset=25))
+    assert graph.requests[0]["body"]["requests"][0]["from"] == 25
+    assert found["total"] == 70 and found["next_offset"] == 50
 
 
 async def _read(fake: FakeGraph, item: str) -> dict:
@@ -401,7 +496,10 @@ async def test_list_items_show_their_own_fields(graph) -> None:
         {"value": [{"id": "1", "fields": {"Title": "A", "@odata.etag": "x", "_UIVersion": 1}}]},
     )
     rows = json.loads(await _sp(graph).list_list_items("s1", "l1"))
-    assert rows == [{"item_id": "1", "fields": {"Title": "A"}, "link": None}]
+    assert rows == {
+        "items": [{"item_id": "1", "fields": {"Title": "A"}, "link": None}],
+        "complete": True,
+    }
 
 
 async def _tools(settings: dict) -> list[str]:

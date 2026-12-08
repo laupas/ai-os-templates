@@ -15,6 +15,11 @@ see exactly what the user may see there, nothing more.
 - A site address the user gives: `get_site`, then `list_libraries` and `list_folder`
   to browse. Without a library, `list_folder` is the user's own OneDrive.
 - Prefer the newest version when several files look alike, and say which you used.
+- `list_folder` and `list_list_items` read page after page. Check `complete`: when it
+  is false, the listing stopped at the limit and `note` says how to get the rest. Never
+  call something missing from a folder whose listing is not complete.
+- `search` gives `results` and, when more are left, `next_offset`: pass it as `offset`
+  for the next ones. A search is not a complete listing of a folder; `list_folder` is.
 
 ## Reading
 

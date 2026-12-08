@@ -44,6 +44,7 @@ except ImportError:  # an ai-os from before it brought pypdfium2 along
 DEFAULTS = {
     "read_only": False,
     "max_results": 25,
+    "max_listed": 1000,
     "max_file_mb": 20,
     "max_text_chars": 40000,
     "max_scanned_pages": 10,
@@ -52,6 +53,8 @@ SETTINGS = DEFAULTS | json.loads(os.environ.get("AIOS_CONNECTOR_SETTINGS") or "{
 # Only the tests set this: ai-os passes a code connector nothing it does not declare.
 GRAPH = os.environ.get("SHAREPOINT_GRAPH_URL") or "https://graph.microsoft.com/v1.0"
 TIMEOUT = aiohttp.ClientTimeout(total=120)
+PAGE = 200
+"""Items Graph is asked for per page of a folder or list; it follows the next page."""
 TEXT_TYPES = (
     ".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".yaml", ".yml",
     ".log", ".ini", ".toml", ".sql", ".py", ".js", ".ts", ".ps1", ".sh", ".vtt", ".srt",
@@ -112,6 +115,30 @@ class Graph:
         ):
             return self._answer(response.status, await response.read())
 
+    async def collect(
+        self, path: str, params: dict[str, str], most: int, sized: bool = True
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Up to `most` items of a collection, page after page (`@odata.nextLink`), and
+        whether items are left beyond them. Graph hands out a collection in pages and
+        a single call sees only the first. `sized` asks for pages of PAGE items; not
+        every collection takes `$top`."""
+        items: list[dict[str, Any]] = []
+        sizes = {"$top": str(min(most, PAGE))} if sized else {}
+        data = await self.call("GET", path, {**params, **sizes})
+        while True:
+            items += data.get("value", [])
+            link = data.get("@odata.nextLink")
+            if not link or len(items) >= most:
+                return items[:most], bool(link) or len(items) > most
+            data = await self.call("GET", self._within(link))
+
+    def _within(self, link: str) -> str:
+        """A next-page link as a path under the Graph address. The token goes to Graph
+        and nowhere else, so a link to another host is refused."""
+        if not link.startswith(self._base + "/"):
+            raise GraphError("Graph gave a next-page link to another address; stopped")
+        return link[len(self._base) :]
+
     async def download(self, path: str, limit: int) -> bytes:
         """A file's bytes. Graph answers with a redirect to a pre-signed address, which
         is fetched without the token: it never leaves for another host."""
@@ -169,6 +196,26 @@ def _json(value: Any) -> str:
 def _limit(limit: int | None) -> int:
     most = int(SETTINGS["max_results"])
     return max(1, min(limit or most, most))
+
+
+def _listed(limit: int | None) -> int:
+    most = int(SETTINGS["max_listed"])
+    return max(1, min(limit or most, most))
+
+
+def _listing(key: str, rows: list[dict], more: bool) -> str:
+    """A folder's or list's rows, and whether that is all of them."""
+    if not more:
+        return _json({key: rows, "complete": True})
+    most = int(SETTINGS["max_listed"])
+    return _json(
+        {
+            key: rows,
+            "complete": False,
+            "note": f"only the first {len(rows)}: there are more. Ask again with a higher "
+            f"limit (at most {most}), or list the subfolders one by one.",
+        }
+    )
 
 
 def _cut(text: str) -> str:
@@ -397,10 +444,14 @@ class SharePoint:
         query: str,
         kind: Literal["files", "sites", "list_items"] = "files",
         limit: int | None = None,
+        offset: int = 0,
     ) -> str:
         """Searches SharePoint and OneDrive like the search box does: files (by name
         and content), sites, or list items. Words, "quoted phrases", and properties
-        such as filetype:docx, author:"Ada", site:https://….sharepoint.com/sites/x."""
+        such as filetype:docx, author:"Ada", site:https://….sharepoint.com/sites/x.
+        Answers `results`, `total` (Microsoft's estimate) and, when more are left,
+        `next_offset`: pass it as `offset` for the next ones. A search is not a
+        complete listing; list_folder is."""
         entity = {"files": "driveItem", "sites": "site", "list_items": "listItem"}[kind]
         data = await self._graph.call(
             "POST",
@@ -410,15 +461,17 @@ class SharePoint:
                     {
                         "entityTypes": [entity],
                         "query": {"queryString": query},
-                        "from": 0,
+                        "from": max(0, offset),
                         "size": _limit(limit),
                     }
                 ]
             },
         )
-        rows = []
+        rows, total, more = [], 0, False
         for answer in data.get("value", []):
             for container in answer.get("hitsContainers", []):
+                total += container.get("total") or 0
+                more = more or bool(container.get("moreResultsAvailable"))
                 for hit in container.get("hits", []):
                     resource = hit.get("resource") or {}
                     row = (
@@ -434,7 +487,10 @@ class SharePoint:
                     )
                     summary = re.sub(r"</?c0>|<ddd/>", "", hit.get("summary") or "")
                     rows.append({**row, "summary": summary.strip() or None})
-        return _json(rows)
+        found: dict[str, Any] = {"results": rows, "total": total}
+        if more:
+            found["next_offset"] = max(0, offset) + len(rows)
+        return _json(found)
 
     async def get_site(self, site: str) -> str:
         """A site by its address (https://contoso.sharepoint.com/sites/team) or id:
@@ -451,25 +507,29 @@ class SharePoint:
 
     async def list_libraries(self, site_id: str) -> str:
         """A site's document libraries, each a drive with its drive_id."""
-        data = await self._graph.call(
-            "GET", f"/sites/{_id(site_id)}/drives", {"$select": "id,name,description,webUrl"}
+        drives, _ = await self._graph.collect(
+            f"/sites/{_id(site_id)}/drives",
+            {"$select": "id,name,description,webUrl"},
+            int(SETTINGS["max_listed"]),
+            sized=False,
         )
         return _json(
             [
                 {"drive_id": d.get("id"), "name": d.get("name"), "link": d.get("webUrl")}
-                for d in data.get("value", [])
+                for d in drives
             ]
         )
 
     async def list_folder(
         self, drive_id: str | None = None, path: str = "", limit: int | None = None
     ) -> str:
-        """Files and folders in a library (drive_id from list_libraries or search) at a
-        path such as `Projects/2026`; without drive_id, the user's own OneDrive."""
+        """Every file and folder in a library (drive_id from list_libraries or search) at
+        a path such as `Projects/2026`; without drive_id, the user's own OneDrive.
+        `complete` says whether that is all of them; when false, `note` says what to do."""
         drive = f"/drives/{_id(drive_id)}" if drive_id else "/me/drive"
         where = f"/root:/{_path(path)}:/children" if path.strip("/") else "/root/children"
-        data = await self._graph.call("GET", drive + where, {"$top": str(_limit(limit))})
-        return _json([_item_row(i) for i in data.get("value", [])])
+        items, more = await self._graph.collect(drive + where, {}, _listed(limit))
+        return _listing("items", [_item_row(i) for i in items], more)
 
     async def read_file(self, drive_id: str, item_id: str) -> list[str | Image]:
         """A file's content. As text: PDF (page by page), Word, Excel (every sheet,
@@ -516,10 +576,11 @@ class SharePoint:
 
     async def list_lists(self, site_id: str) -> str:
         """A site's lists (not its libraries), with their list_id."""
-        data = await self._graph.call(
-            "GET",
+        lists, _ = await self._graph.collect(
             f"/sites/{_id(site_id)}/lists",
             {"$select": "id,displayName,description,webUrl,list"},
+            int(SETTINGS["max_listed"]),
+            sized=False,
         )
         return _json(
             [
@@ -529,20 +590,22 @@ class SharePoint:
                     "description": entry.get("description") or None,
                     "link": entry.get("webUrl"),
                 }
-                for entry in data.get("value", [])
+                for entry in lists
                 if not (entry.get("list") or {}).get("hidden")
                 and (entry.get("list") or {}).get("template") != "documentLibrary"
             ]
         )
 
     async def list_list_items(self, site_id: str, list_id: str, limit: int | None = None) -> str:
-        """A list's items with their fields (column values by internal name)."""
-        data = await self._graph.call(
-            "GET",
+        """A list's items with their fields (column values by internal name).
+        `complete` says whether that is all of them; when false, `note` says what to do."""
+        items, more = await self._graph.collect(
             f"/sites/{_id(site_id)}/lists/{_id(list_id)}/items",
-            {"$expand": "fields", "$top": str(_limit(limit))},
+            {"$expand": "fields"},
+            _listed(limit),
         )
-        return _json(
+        return _listing(
+            "items",
             [
                 {
                     "item_id": i.get("id"),
@@ -553,8 +616,9 @@ class SharePoint:
                     },
                     "link": i.get("webUrl"),
                 }
-                for i in data.get("value", [])
-            ]
+                for i in items
+            ],
+            more,
         )
 
     # Writing

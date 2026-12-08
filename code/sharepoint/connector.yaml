@@ -23,11 +23,21 @@ settings:
       description: Offer only the tools that read; nothing is uploaded, moved, renamed or changed.
     max_results:
       type: integer
-      title: Most results per list
+      title: Most search results per call
       default: 25
       minimum: 1
       maximum: 100
       x-locked: true
+    max_listed:
+      type: integer
+      title: Most items per folder or list
+      default: 1000
+      minimum: 1
+      maximum: 10000
+      x-locked: true
+      description: >-
+        list_folder and list_list_items read page after page up to here, and say when
+        a folder or list holds more.
     max_file_mb:
       type: integer
       title: Largest file read
