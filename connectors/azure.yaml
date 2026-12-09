@@ -1,0 +1,81 @@
+description: Microsoft Azure subscriptions, resources, costs, activity log, metrics and role assignments, with each user's own Azure roles, through Azure Resource Manager
+config:
+  code: azure
+  oauth:
+    authorization_endpoint: https://login.microsoftonline.com/${M365_TENANT_ID}/oauth2/v2.0/authorize
+    token_endpoint: https://login.microsoftonline.com/${M365_TENANT_ID}/oauth2/v2.0/token
+    client_id: ${M365_CLIENT_ID}
+    client_secret: ${M365_CLIENT_SECRET}
+    scopes:
+    - https://management.azure.com/user_impersonation
+    - offline_access
+enabled: true
+sign_in: per_user
+shared_fallback: false
+store:
+  title: Microsoft Azure
+  category: Microsoft
+  version: "1.0.0"
+  author: ai-os templates
+  license: MIT
+  homepage: https://learn.microsoft.com/en-us/rest/api/azure/
+  tags:
+  - microsoft
+  - azure
+  - cloud
+  - costs
+  - oauth
+  - code-connector
+  notes: |
+    A **code connector**: a small Python server that ai-os runs itself and that calls
+    Azure Resource Manager with the signed-in user's own token. Every user signs in
+    with their own work account on the Connectors page, and the permission is
+    **delegated**: Azure lets a call through only when the user's own role
+    assignments allow it. A Reader looks around; a Contributor (or Virtual Machine
+    Contributor, Website Contributor, Tag Contributor) changes things; nobody gets
+    more than they have in the Azure portal.
+
+    It lists subscriptions, resource groups and resources, reads any resource in
+    full, runs Azure Resource Graph queries (KQL) across all subscriptions, breaks
+    costs down by resource group, service, resource or day, reads the activity log
+    (who did what, what failed), Azure Monitor metrics, who holds which role, and
+    Azure Advisor's recommendations with their savings. It starts, stops,
+    deallocates and restarts virtual machines and web apps and sets tags; each
+    change is approved by a human first. It does not create or delete resources or
+    assign roles. Installing it copies `code/azure/` into your configuration
+    repository. Read the code first: it runs inside your installation.
+
+    It uses the same kind of Entra app registration as the Outlook, SharePoint and
+    Entra connectors; one app can serve all of them. Set it up once:
+
+    1. In the [Entra admin center](https://entra.microsoft.com/), **App registrations,
+       New registration**: single tenant, platform *Web*, with the redirect URI
+       `https://<your ai-os address>/api/oauth/callback`
+       (on your own machine: `http://localhost:8080/api/oauth/callback`).
+    2. **API permissions, Add a permission, Azure Service Management, Delegated**:
+       `user_impersonation`. It usually needs no admin consent; grant it if your
+       tenant asks for it.
+    3. **Certificates & secrets, New client secret**, and copy its *Value*.
+    4. Paste the tenant id, the client id and the secret below (the Outlook,
+       SharePoint and Entra connectors use the same three).
+
+    Costs need Cost Management Reader (or Reader) on the subscription; Azure
+    throttles cost queries, so a busy minute may need a second try. For a connector
+    that only reads, set **Read only**. Who may use it at all is set on the
+    connector's access list.
+  variables:
+  - variable: M365_TENANT_ID
+    label: Entra tenant id
+    hint: 'Entra admin center, the app registration, Overview: Directory (tenant) ID.'
+    secret: false
+    required: true
+  - variable: M365_CLIENT_ID
+    label: Entra client id
+    hint: 'The app registration, Overview: Application (client) ID.'
+    secret: false
+    required: true
+  - variable: M365_CLIENT_SECRET
+    label: Entra client secret
+    hint: 'The app registration, Certificates & secrets: the value of a client secret.'
+    secret: true
+    required: true

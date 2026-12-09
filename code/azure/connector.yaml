@@ -1,0 +1,48 @@
+# Microsoft Azure through Azure Resource Manager, in the account of whoever the turn is
+# for. ai-os signs each user in with the connector's `oauth:` client and hands the
+# server that user's access token as AIOS_ACCESS_TOKEN; the server keeps nothing.
+# The permission is delegated (user_impersonation): every call is limited by the
+# user's own Azure role assignments.
+description: >-
+  Subscriptions, resource groups and resources of Microsoft Azure, Resource Graph
+  queries across subscriptions, costs, the activity log, Azure Monitor metrics, role
+  assignments and Advisor recommendations, through Azure Resource Manager, with the
+  signed-in user's own Azure roles; start, stop and restart virtual machines and web
+  apps, set tags.
+
+# Everything that changes Azure is approved by a human.
+approval:
+  always:
+  - set_power_state
+  - set_tags
+
+settings:
+  type: object
+  properties:
+    read_only:
+      type: boolean
+      title: Read only
+      default: false
+      x-locked: true
+      description: Offer only the tools that read; nothing in Azure is changed.
+    max_results:
+      type: integer
+      title: Results unless asked for more
+      default: 25
+      minimum: 1
+      maximum: 1000
+      x-locked: true
+      description: >-
+        What a Resource Graph query, the activity log and a cost breakdown give when the
+        agent does not ask for more; it may ask for up to the most items per listing.
+    max_listed:
+      type: integer
+      title: Most items per listing
+      default: 1000
+      minimum: 1
+      maximum: 10000
+      x-locked: true
+      description: >-
+        Every listing (subscriptions, resource groups, resources, role assignments,
+        recommendations, events, cost rows) is read page after page up to here; a
+        longer one says that it stopped.
