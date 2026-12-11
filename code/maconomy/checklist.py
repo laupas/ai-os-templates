@@ -13,7 +13,7 @@ import json
 from typing import Any
 
 from local_login import TokenStore
-from server import Maconomy, MaconomyError, Tools, load_settings
+from server import Maconomy, MaconomyError, Tools, container_names, load_settings
 
 
 async def _container(tools: Tools, c: dict[str, Any]) -> dict[str, Any]:
@@ -106,6 +106,15 @@ async def main() -> None:
     except MaconomyError as exc:
         report["me"] = f"failed: {exc}"
     report["containers"] = [await _container(tools, c) for c in settings["containers"]]
+    try:  # how GET /containers/<installation> answers, for maconomy_find_containers
+        url = f"{tools._maconomy.base}/containers/{tools._maconomy.shortname}"
+        listing, _ = await tools._maconomy.call("GET", url)
+        report["container_list"] = {
+            "answer_keys": sorted(listing),
+            "names_found": len(container_names(listing, tools._maconomy.shortname)),
+        }
+    except MaconomyError as exc:
+        report["container_list"] = f"failed: {exc}"
     report["session"]["calls_that_handed_out_a_new_token"] = len(seen)
     print(json.dumps(report, indent=2, ensure_ascii=False))
 

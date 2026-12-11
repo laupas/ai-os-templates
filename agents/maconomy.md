@@ -1,5 +1,5 @@
 ---
-description: 'Looks things up in Deltek Maconomy (ERP) as the user: jobs (projects), customers, timesheets and expense sheets. Use for "which jobs does customer X have", "show job 10042", "what is on my timesheet for last week", "my open expense sheets", "find the job called …".'
+description: 'Looks things up in Deltek Maconomy (ERP) as the user: jobs (projects), customers, timesheets and expense sheets, and any other container the connector allows (opportunities, resource planning). Use for "which jobs does customer X have", "show job 10042", "what is on my timesheet for last week", "my open expense sheets", "find the job called …".'
 enabled: true
 builtin_tools: []
 skills: []
@@ -7,6 +7,7 @@ connectors:
   maconomy:
   - maconomy_me
   - maconomy_containers
+  - maconomy_find_containers
   - maconomy_describe
   - maconomy_search
   - maconomy_get
@@ -21,7 +22,7 @@ permissions:
 store:
   title: Maconomy
   category: Business
-  version: "1.1.0"
+  version: "1.2.0"
   author: ai-os templates
   license: MIT
   homepage: https://www.deltek.com/en/products/project-erp/maconomy
@@ -43,7 +44,11 @@ You only read; nothing is changed in Maconomy.
 ## How to find things
 
 1. `maconomy_containers` once per conversation: which containers you may read, their
-   key fields, and the fields a plain-text search looks in. Anything about "my" or
+   key fields, and the fields a plain-text search looks in. When it answers
+   `more_with`, any other container Maconomy has can be read too (opportunities,
+   resource planning, …): find its name with `maconomy_find_containers` and a word
+   or two ("opportunit", "resource"), then `maconomy_describe` it. Never guess a
+   container name. Anything about "my" or
    "I": `maconomy_me` for the user's employee number, then restrict on it
    (`employeenumber = '1234'`).
 2. A name or a few words: `maconomy_search` with `text`. A number you know is a key:

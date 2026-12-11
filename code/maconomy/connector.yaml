@@ -7,8 +7,8 @@
 # token (Bearer), keeping Microsoft's refresh token to reopen ended sessions.
 description: >-
   Deltek Maconomy (ERP) of the signed-in user, through the Maconomy RESTful API:
-  search and read jobs, customers, timesheets and expense sheets, or any other
-  container an administrator lists, and change a record's fields where an
+  search and read jobs, customers, timesheets and expense sheets, any other
+  container an administrator lists, or every container if an administrator allows it, and change a record's fields where an
   administrator allows it, each change approved by a human. Each user sees and
   changes only what they may in Maconomy.
 
@@ -98,6 +98,29 @@ settings:
           label: Expense sheets
           search_fields: [expensesheetnumber, description]
           list_fields: [expensesheetnumber, employeenumber, description]
+    all_containers:
+      type: boolean
+      title: Any container
+      default: false
+      x-locked: true
+      x-order: 5
+      x-group: Data
+      description: >-
+        Let agents read every container Maconomy offers, not only those listed
+        above (e.g. opportunities or resource planning). Each user still sees only
+        what their own Maconomy rights allow. Agents find a container's name with
+        maconomy_find_containers; one not listed is searched by its key fields.
+    hidden_containers:
+      type: array
+      title: Hidden containers
+      default: []
+      x-locked: true
+      x-order: 6
+      x-group: Data
+      items: {type: string}
+      description: >-
+        Containers agents never read or change, even with *Any container* on or
+        listed above (e.g. payroll). Any case.
     max_rows:
       type: integer
       title: Most rows per answer
@@ -112,7 +135,7 @@ settings:
       title: Read only
       default: true
       x-locked: true
-      x-order: 5
+      x-order: 7
       x-group: Changes
       description: Offer only the tools that read. Turn off to let agents change records (each change approved by a human).
     writable:
@@ -120,12 +143,13 @@ settings:
       title: Changeable containers
       default: []
       x-locked: true
-      x-order: 6
+      x-order: 8
       x-group: Changes
       items: {type: string}
       description: >-
         Containers whose records may be changed (e.g. jobs), any card field Maconomy
-        itself lets change. Each must also be in Containers.
+        itself lets change. Each must also be in Containers, unless *Any container*
+        is on.
     me_container:
       type: string
       title: Signed-in employee

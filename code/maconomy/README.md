@@ -18,7 +18,8 @@ only reads; every user sees what they see in Maconomy.
 | Tool | What |
 |---|---|
 | `maconomy_me()` | the signed-in employee: number, name, email, company, department |
-| `maconomy_containers()` | the configured containers, their key (from Maconomy), search and list fields |
+| `maconomy_containers()` | the configured containers, their key (from Maconomy), search and list fields; with *Any container* also `more_with` |
+| `maconomy_find_containers(text=None)` | only with *Any container*: every container Maconomy offers (`GET /containers/<shortname>`), by name and title, filtered by words |
 | `maconomy_describe(container, pane=None)` | panes and fields from Maconomy's specification |
 | `maconomy_search(container, text, restriction, fields, order_by, limit, offset)` | a filter; `text` searches the search fields, `restriction` is Maconomy's own syntax; `next_offset` when there is more |
 | `maconomy_get(container, key, panes=["card"], fields=None)` | one record by its key (a value, or an object for several key fields); `table` for its lines |
@@ -30,8 +31,12 @@ returns only those), `POST …/instances/<id>/data;<key>=<value>` with the insta
 `Maconomy-Concurrency-Control` header, then `DELETE …/instances/<id>`. A plain
 `GET …/data;<key>=…` answers 405.
 
-Only containers listed in the settings can be read, and the list is locked: agents
-cannot change it.
+Only containers listed in the settings can be read, unless *Any container* is on:
+then agents may read every container Maconomy offers the signed-in user (Maconomy's
+own rights still apply), find names with `maconomy_find_containers`, and a container
+not listed is searched and listed by its key fields. *Hidden containers* are never
+read or changed, listed or not. All these settings are locked: agents cannot change
+them.
 
 ## Sign-in
 
@@ -88,6 +93,8 @@ client does the same.
 | Installation | the short name; the web client's `/config/config.js` has it as `mconfigShortname` |
 | Containers API version | `9.0` for Maconomy 23 SP101; `GET /containers/<shortname>` names others |
 | Containers | name, searched fields, listed fields; key fields come from Maconomy. Customers are `customercard` (`customers` does not exist); run the checklist for your installation |
+| Any container | off; on lets agents read every container Maconomy offers, not only the listed ones |
+| Hidden containers | never read or changed, even with *Any container* on (any case) |
 | Signed-in employee | `api_currentemployee`, read with `;any` |
 | Most rows per answer | cap for a search and for a table pane |
 | Session renewal | minutes |

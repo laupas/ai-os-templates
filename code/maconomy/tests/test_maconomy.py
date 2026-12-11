@@ -44,6 +44,21 @@ SPECS = {
     "api_currentemployee": {
         "card": {"employeenumber": {"key": True}, "name1": {}, "salary": {}},
     },
+    "dplopportunityhome": {
+        "filter": {"opportunitynumber": {"key": True}, "stage": {"type": "string"}},
+        "card": {"opportunitynumber": {"key": True}, "stage": {"update": True}},
+    },
+}
+CONTAINER_LIST = {
+    "links": {
+        "container:jobs": {"href": "https://x/api/containers/inst/jobs", "title": "Jobs"},
+        "container:dplopportunityhome": {
+            "href": "https://x/api/containers/inst/dplopportunityhome",
+            "title": "Opportunities",
+        },
+        "container:payroll": {"href": "https://x/api/containers/inst/payroll"},
+        "self": {"href": "https://x/api/containers/inst"},
+    }
 }
 
 
@@ -413,6 +428,7 @@ def test_only_reading_tools_are_offered_unless_changes_are_allowed() -> None:
         "maconomy_search",
         "maconomy_get",
     ]
+    assert maconomy.FINDING == ["maconomy_find_containers"]
     assert maconomy.WRITING == ["maconomy_update"]
     assert maconomy.DEFAULTS["read_only"] is True and maconomy.DEFAULTS["writable"] == []
 
@@ -546,3 +562,77 @@ async def test_an_unset_secret_variable_counts_as_none(monkeypatch) -> None:
     assert maconomy.client_secret() is None
     monkeypatch.setenv("MACONOMY_CLIENT_SECRET", "s3cret")
     assert maconomy.client_secret() == "s3cret"
+
+
+async def _offered(**more: object) -> list[str]:
+    settings = maconomy.DEFAULTS | {"base_url": "https://x", "shortname": "i"} | more
+    tools = maconomy.Tools(maconomy.Maconomy(settings, None), settings)
+    return sorted(t.name for t in await maconomy.server(tools, settings).list_tools())
+
+
+async def test_finding_containers_is_offered_only_with_any_container() -> None:
+    assert "maconomy_find_containers" not in await _offered()
+    assert "maconomy_find_containers" in await _offered(all_containers=True)
+
+
+async def test_with_any_container_an_unlisted_one_is_read_by_its_keys(fake) -> None:
+    fake.answers["POST /api/containers/inst/dplopportunityhome/filter"] = (
+        200,
+        {"panes": {"filter": {"records": [{"data": {"opportunitynumber": "O-7"}}]}}},
+        {},
+    )
+    tools = _tools(fake, all_containers=True)
+    found = json.loads(await tools.maconomy_search("dplopportunityhome", text="7"))
+    assert found["rows"] == [{"opportunitynumber": "O-7"}]
+    sent = fake.sent("POST /api/containers/inst/dplopportunityhome/filter")[0]["body"]
+    assert sent["fields"] == ["opportunitynumber"]
+    assert sent["restriction"] == "(opportunitynumber like '*7*')"
+    listed = json.loads(await tools.maconomy_containers())
+    assert [c["name"] for c in listed["containers"]] == ["jobs", "timesheets"]
+    assert listed["more_with"] == "maconomy_find_containers"
+
+
+async def test_hidden_containers_are_never_read_listed_or_found(fake) -> None:
+    fake.answers["GET /api/containers/inst"] = (200, CONTAINER_LIST, {})
+    tools = _tools(fake, all_containers=True, hidden_containers=["Payroll", "timesheets"])
+    for name in ("payroll", "timesheets"):
+        with pytest.raises(maconomy.MaconomyError, match="cannot be read"):
+            await tools.maconomy_search(name)
+    listed = json.loads(await tools.maconomy_containers())
+    assert [c["name"] for c in listed["containers"]] == ["jobs"]
+    found = json.loads(await tools.maconomy_find_containers())
+    assert [c["name"] for c in found["containers"]] == ["dplopportunityhome", "jobs"]
+    assert not fake.sent("POST /api/containers/inst/payroll")
+
+
+async def test_find_containers_matches_name_or_title_words(fake) -> None:
+    fake.answers["GET /api/containers/inst"] = (200, CONTAINER_LIST, {})
+    tools = _tools(fake, all_containers=True)
+    found = json.loads(await tools.maconomy_find_containers("OPPORTUN"))
+    assert found == {
+        "containers": [{"name": "dplopportunityhome", "title": "Opportunities"}],
+        "count": 1,
+        "of": 3,
+    }
+    with pytest.raises(maconomy.MaconomyError, match="only the containers"):
+        await _tools(fake).maconomy_find_containers()
+
+
+def test_container_names_are_read_from_any_shape_of_answer() -> None:
+    names = maconomy.container_names
+    assert names({"containers": ["jobs", "timesheets"]}, "inst") == {"jobs": "", "timesheets": ""}
+    assert names(
+        {"containers": [{"name": "jobs", "title": "Jobs"}, {"containerName": "x"}]}, "inst"
+    ) == {"jobs": "Jobs", "x": ""}
+    assert names(CONTAINER_LIST, "inst") == {
+        "jobs": "Jobs",
+        "dplopportunityhome": "Opportunities",
+        "payroll": "",
+    }
+    assert names({"schemes": ["a"], "links": {"self": {"href": "/containers/inst"}}}, "inst") == {}
+
+
+async def test_a_bare_list_answer_is_kept(fake) -> None:
+    fake.answers["GET /api/containers/inst"] = (200, ["jobs", "dplopportunityhome"], {})  # type: ignore[assignment]
+    found = json.loads(await _tools(fake, all_containers=True).maconomy_find_containers())
+    assert found["count"] == 2

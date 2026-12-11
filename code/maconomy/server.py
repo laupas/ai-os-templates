@@ -25,6 +25,7 @@ import base64
 import contextlib
 import json
 import os
+import re
 import sys
 from collections.abc import Callable
 from typing import Any
@@ -42,6 +43,8 @@ DEFAULTS: dict[str, Any] = {
     "shortname": "",
     "api_version": "9.0",
     "containers": [],
+    "all_containers": False,
+    "hidden_containers": [],
     "max_rows": 200,
     "me_container": "api_currentemployee",
     "read_only": True,
@@ -161,6 +164,8 @@ class Maconomy:
             )
         if status >= 400:
             raise MaconomyError(f"Maconomy answered {status}: {_message(data)}")
+        if isinstance(data, list):  # a bare list (of containers): kept, under a name
+            data = {"containers": data}
         return (data if isinstance(data, dict) else {}), response_headers
 
     @staticmethod
@@ -213,6 +218,42 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def container_names(data: Any, shortname: str) -> dict[str, str]:
+    """Container name to its title, from what `GET /containers/<installation>` answers.
+
+    The answer is read loosely, since its shape differs between versions: any link
+    (`href`) to `/containers/<installation>/<name>`, any object with a
+    `containerName` or (inside a list) a `name`, and a plain list of names (the whole
+    answer, or under `containers`)."""
+    found: dict[str, str] = {}
+    link = re.compile(r"/containers/" + re.escape(quote(shortname, safe="")) + r"/([^/;?#]+)$")
+
+    def title(item: dict[str, Any]) -> str:
+        return str(item.get("title") or item.get("label") or item.get("description") or "")
+
+    def walk(value: Any, in_list: bool, names_here: bool) -> None:
+        if isinstance(value, dict):
+            name = value.get("containerName") or (value.get("name") if in_list else None)
+            href = value.get("href")
+            matched = link.search(href) if isinstance(href, str) else None
+            if isinstance(name, str) and name:
+                found.setdefault(name, title(value))
+            elif matched:
+                found.setdefault(matched.group(1), title(value))
+            for key, child in value.items():
+                walk(child, False, key == "containers")
+        elif isinstance(value, list):
+            for child in value:
+                if isinstance(child, str):
+                    if names_here and child:  # a plain list of names
+                        found.setdefault(child, "")
+                else:
+                    walk(child, True, False)
+
+    walk(data, False, True)
+    return found
+
+
 ME_FIELDS = [
     "employeenumber",
     "name1",
@@ -237,17 +278,26 @@ class Tools:
     def __init__(self, maconomy: Maconomy, settings: dict[str, Any]) -> None:
         self._maconomy = maconomy
         self._containers = {c["name"]: c for c in settings["containers"] if c.get("name")}
+        self._all = bool(settings.get("all_containers"))
+        self._hidden = {str(n).lower() for n in settings.get("hidden_containers") or []}
         self._max_rows = int(settings["max_rows"])
         self._me = str(settings["me_container"])
         self._writable = set(settings.get("writable") or [])
         self._specs: dict[str, dict[str, dict[str, dict]]] = {}
 
     def _container(self, name: str) -> dict[str, Any]:
+        """The settings of a container agents may read: a listed one, or with *Any
+        container* on, every one Maconomy has that is not hidden (searched and listed
+        by its key fields)."""
+        if not name or name.lower() in self._hidden:
+            raise MaconomyError(f"container {name!r} cannot be read with this connector")
         found = self._containers.get(name)
-        if found is None:
-            allowed = ", ".join(sorted(self._containers)) or "none"
-            raise MaconomyError(f"container {name!r} is not configured; these are: {allowed}")
-        return found
+        if found is not None:
+            return found
+        if self._all:
+            return {"name": name}
+        allowed = ", ".join(sorted(self._containers)) or "none"
+        raise MaconomyError(f"container {name!r} is not configured; these are: {allowed}")
 
     async def _spec(self, container: str) -> dict[str, dict[str, dict]]:
         """Pane name to field name to the field's description, from Maconomy."""
@@ -289,21 +339,46 @@ class Tools:
         return data.get("panes") or {}
 
     async def maconomy_containers(self) -> str:
-        """The Maconomy containers you may read, with their key fields (which name
-        one record), the fields a plain-text search looks in, and the fields a
-        result list shows. Start here."""
-        return _json(
-            [
-                {
-                    "name": c["name"],
-                    "label": c.get("label") or c["name"],
-                    "keys": await self._keys(c["name"]),
-                    "search_fields": c.get("search_fields") or [],
-                    "list_fields": c.get("list_fields") or [],
-                }
-                for c in self._containers.values()
-            ]
-        )
+        """The usual Maconomy containers, with their key fields (which name one
+        record), the fields a plain-text search looks in, and the fields a result
+        list shows. Start here. When `more_with` says so, every other container
+        Maconomy offers can be read too: find its name with that tool."""
+        listed = [
+            {
+                "name": c["name"],
+                "label": c.get("label") or c["name"],
+                "keys": await self._keys(c["name"]),
+                "search_fields": c.get("search_fields") or [],
+                "list_fields": c.get("list_fields") or [],
+            }
+            for c in self._containers.values()
+            if c["name"].lower() not in self._hidden
+        ]
+        if not self._all:
+            return _json(listed)
+        return _json({"containers": listed, "more_with": "maconomy_find_containers"})
+
+    async def maconomy_find_containers(self, text: str | None = None) -> str:
+        """Every container Maconomy offers you beyond the usual ones, by name (and
+        title where Maconomy has one). `text` keeps those whose name or title has
+        all its words (any part, any case), e.g. "opportunity" or "resource plan".
+        Then learn a container's panes and fields with maconomy_describe; a search
+        in it without `fields` shows its key fields."""
+        if not self._all:
+            raise MaconomyError("only the containers in maconomy_containers can be read")
+        url = f"{self._maconomy.base}/containers/{quote(self._maconomy.shortname, safe='')}"
+        data, _ = await self._maconomy.call("GET", url)
+        names = container_names(data, self._maconomy.shortname)
+        if not names:
+            raise MaconomyError(f"Maconomy named no containers: {_message(data)}")
+        words = (text or "").lower().split()
+        found = [
+            {"name": name, **({"title": title} if title else {})}
+            for name, title in sorted(names.items())
+            if name.lower() not in self._hidden
+            and all(w in f"{name} {title}".lower() for w in words)
+        ]
+        return _json({"containers": found, "count": len(found), "of": len(names)})
 
     async def maconomy_describe(self, container: str, pane: str | None = None) -> str:
         """The panes of a container (card: the record, table: its lines, filter:
@@ -554,6 +629,8 @@ TOOLS = [
     "maconomy_search",
     "maconomy_get",
 ]
+FINDING = ["maconomy_find_containers"]
+"""Offered only with *Any container* on."""
 WRITING = ["maconomy_update"]
 
 
@@ -561,7 +638,8 @@ def server(tools: Tools, settings: dict[str, Any]) -> Any:
     from mcp.server.mcpserver import MCPServer
 
     mcp = MCPServer("maconomy")
-    for name in TOOLS + ([] if settings["read_only"] else WRITING):
+    finding = FINDING if settings.get("all_containers") else []
+    for name in TOOLS + finding + ([] if settings["read_only"] else WRITING):
         mcp.tool()(getattr(tools, name))
     return mcp
 
@@ -730,6 +808,9 @@ async def check(settings: dict[str, Any]) -> dict[str, Any]:
     if "x-oidc-code" not in schemes or not info.get("openIDProviders"):
         return {"ok": False, "detail": f"no Microsoft sign-in offered; schemes: {schemes}"}
     names = ", ".join(c.get("name", "?") for c in settings["containers"]) or "none"
+    if settings.get("all_containers"):
+        hidden = ", ".join(settings.get("hidden_containers") or []) or "none"
+        names = f"{names} and any other (hidden: {hidden})"
     detail = f"Maconomy answers and offers Microsoft sign-in; containers: {names}"
     if client_secret():
         detail += "; sessions Maconomy ends are opened again with Microsoft (client secret set)"
