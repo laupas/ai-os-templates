@@ -643,6 +643,20 @@ def test_container_names_are_read_from_any_shape_of_answer() -> None:
     assert names({"links": {"container:opportunities": {"title": "Opportunities"}}}, "inst") == {
         "opportunities": "Opportunities"
     }
+    # Maconomy 23: containerNames, some names not plain, and links beside it
+    answer = {
+        "containerNames": ["absencecalendarlines", "api_opportunitybudgets", "opportunities"]
+        + ["odd-name.v2"],
+        "links": {"self": {"href": "https://x/containers/inst", "rel": "self"}},
+    }
+    assert set(names(answer, "inst")) == {
+        "absencecalendarlines",
+        "api_opportunitybudgets",
+        "opportunities",
+        "odd-name.v2",
+    }
+    many = {"list": [f"c{i}" for i in range(30)] + ["odd-name"]}
+    assert len(names(many, "inst")) == 31
     # a list of plain names under any key, or names in one string
     assert names(
         {"meta": {"x": 1}, "containerNames": ["jobs", "api_opportunitybudgets"]}, "inst"
@@ -676,3 +690,16 @@ async def test_a_bare_list_answer_is_kept(fake) -> None:
 def test_an_unreadable_answer_is_told_by_its_shape() -> None:
     shape = maconomy._shape({"meta": {"n": 3}, "data": [{"x": "a" * 50}]})
     assert shape == "{'meta': {'n': int}, 'data': [1 × {'x': str('" + "a" * 40 + "'…)}]}"
+
+
+async def test_find_containers_filters_maconomys_container_names(fake) -> None:
+    fake.answers["GET /api/containers/inst"] = (
+        200,
+        {"containerNames": ["jobs", "opportunities", "api_opportunitybudgets"], "links": {}},
+        {},
+    )
+    found = json.loads(
+        await _tools(fake, all_containers=True).maconomy_find_containers("opportunit")
+    )
+    assert [c["name"] for c in found["containers"]] == ["api_opportunitybudgets", "opportunities"]
+    assert found["of"] == 3

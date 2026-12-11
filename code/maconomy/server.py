@@ -235,13 +235,18 @@ def _shape(value: Any, depth: int = 0) -> str:
     return type(value).__name__
 
 
+NAME_LISTS = {"containers", "containernames", "names"}
+"""Keys whose list holds container names as they are (Maconomy 23: `containerNames`)."""
+
+
 def container_names(data: Any, shortname: str) -> dict[str, str]:
     """Container name to its title, from what `GET /containers/<installation>` answers.
 
     The answer is read loosely, since its shape differs between versions: any link
     to `/containers/<installation>/<name>…` (a template or a deeper path too), any
     key `container:<name>`, any object with a `containerName` or (inside a list) a
-    `name`, a plain list of names (the whole answer, or under `containers`), and,
+    `name`, a plain list of names (the whole answer, under `containerNames` or
+    `containers`, or any list of nearly only names), and,
     when none of these is there, the answer's own keys that look like names and hold
     an object."""
     found: dict[str, str] = {}
@@ -266,10 +271,11 @@ def container_names(data: Any, shortname: str) -> dict[str, str]:
                 matched = rel.match(str(key))
                 if matched:
                     found.setdefault(matched.group(1), title(child))
-                walk(child, False, key == "containers", value)
+                walk(child, False, str(key).lower() in NAME_LISTS, value)
         elif isinstance(value, list):
             strings = [c for c in value if isinstance(c, str)]
-            plain = len(strings) >= 2 and all(ident.match(c) for c in strings)
+            names = sum(1 for c in strings if ident.match(c))
+            plain = len(strings) >= 2 and names >= 0.9 * len(strings)
             for child in value:
                 if isinstance(child, str):
                     if child and (names_here or plain):  # a plain list of names
