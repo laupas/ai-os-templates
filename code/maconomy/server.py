@@ -218,6 +218,23 @@ def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
+def _shape(value: Any, depth: int = 0) -> str:
+    """The outline of a JSON answer (keys and types, a list's length and first
+    item), short enough for an error, so a new answer format can be read from it."""
+    if isinstance(value, dict):
+        if depth > 3:
+            return "{…}"
+        items = list(value.items())
+        inner = ", ".join(f"{k!r}: {_shape(v, depth + 1)}" for k, v in items[:8])
+        return "{" + inner + (f", … {len(items) - 8} more keys" if len(items) > 8 else "") + "}"
+    if isinstance(value, list):
+        first = _shape(value[0], depth + 1) if value else ""
+        return f"[{len(value)} × {first}]"
+    if isinstance(value, str):
+        return f"str({value[:40]!r}{'…' if len(value) > 40 else ''})"
+    return type(value).__name__
+
+
 def container_names(data: Any, shortname: str) -> dict[str, str]:
     """Container name to its title, from what `GET /containers/<installation>` answers.
 
@@ -225,12 +242,15 @@ def container_names(data: Any, shortname: str) -> dict[str, str]:
     to `/containers/<installation>/<name>…` (a template or a deeper path too), any
     key `container:<name>`, any object with a `containerName` or (inside a list) a
     `name`, a plain list of names (the whole answer, or under `containers`), and,
-    when none of these is there, the answer's own keys when they look like names."""
+    when none of these is there, the answer's own keys that look like names and hold
+    an object."""
     found: dict[str, str] = {}
     link = re.compile(
         r"/containers/" + re.escape(quote(shortname, safe="")) + r"/([A-Za-z0-9_]+)", re.I
     )
     rel = re.compile(r"^container:([A-Za-z0-9_]+)$", re.I)
+    ident = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+    joined = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:[,;\s]+[A-Za-z][A-Za-z0-9_]*){2,}$")
 
     def title(item: Any) -> str:
         if not isinstance(item, dict):
@@ -248,21 +268,33 @@ def container_names(data: Any, shortname: str) -> dict[str, str]:
                     found.setdefault(matched.group(1), title(child))
                 walk(child, False, key == "containers", value)
         elif isinstance(value, list):
+            strings = [c for c in value if isinstance(c, str)]
+            plain = len(strings) >= 2 and all(ident.match(c) for c in strings)
             for child in value:
-                if isinstance(child, str) and names_here and child:  # a plain list of names
-                    found.setdefault(child, "")
+                if isinstance(child, str):
+                    if child and (names_here or plain):  # a plain list of names
+                        found.setdefault(child, "")
+                    else:
+                        walk(child, True, False, parent)
                 else:
                     walk(child, True, False, parent)
         elif isinstance(value, str):
             for matched in link.finditer(value):
                 found.setdefault(matched.group(1), title(parent))
+            if joined.match(value.strip()):  # names in one string, by commas or lines
+                for name in re.split(r"[,;\s]+", value.strip()):
+                    found.setdefault(name, "")
 
     walk(data, False, True)
     if not found and isinstance(data, dict):
         named = re.compile(r"^[a-z][a-z0-9_]*$")
         top = data.get("containers") if isinstance(data.get("containers"), dict) else data
         skip = {"meta", "links", "self", "href", "containers"}
-        found = {k: title(v) for k, v in top.items() if named.match(k) and k not in skip}
+        found = {
+            k: title(v)
+            for k, v in top.items()
+            if named.match(k) and k not in skip and isinstance(v, dict)
+        }
     return found
 
 
@@ -383,7 +415,7 @@ class Tools:
         names = container_names(data, self._maconomy.shortname)
         if not names:
             raise MaconomyError(
-                "no container names found in Maconomy's answer: " + json.dumps(data)[:1500]
+                "no container names found in Maconomy's answer; its shape: " + _shape(data)
             )
         words = (text or "").lower().split()
         found = [

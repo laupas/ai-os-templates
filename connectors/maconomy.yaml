@@ -7,7 +7,7 @@ shared_fallback: false
 store:
   title: Deltek Maconomy
   category: Business
-  version: "0.4.1"
+  version: "0.4.2"
   author: ai-os templates
   license: MIT
   homepage: https://www.deltek.com/en/products/project-erp/maconomy

@@ -643,12 +643,25 @@ def test_container_names_are_read_from_any_shape_of_answer() -> None:
     assert names({"links": {"container:opportunities": {"title": "Opportunities"}}}, "inst") == {
         "opportunities": "Opportunities"
     }
+    # a list of plain names under any key, or names in one string
+    assert names(
+        {"meta": {"x": 1}, "containerNames": ["jobs", "api_opportunitybudgets"]}, "inst"
+    ) == {
+        "jobs": "",
+        "api_opportunitybudgets": "",
+    }
+    assert names({"names": "jobs,opportunities\ntimesheets"}, "inst") == {
+        "jobs": "",
+        "opportunities": "",
+        "timesheets": "",
+    }
+    assert names({"error": "Access denied"}, "inst") == {}
     # nothing else to go by: the answer's own keys
     assert names({"absencecalendarlines": {}, "opportunities": {"x": 1}}, "inst") == {
         "absencecalendarlines": "",
         "opportunities": "",
     }
-    assert names({"containers": {"jobs": 1, "timesheets": 2}}, "inst") == {
+    assert names({"containers": {"jobs": {}, "timesheets": {"x": 1}}}, "inst") == {
         "jobs": "",
         "timesheets": "",
     }
@@ -658,3 +671,8 @@ async def test_a_bare_list_answer_is_kept(fake) -> None:
     fake.answers["GET /api/containers/inst"] = (200, ["jobs", "dplopportunityhome"], {})  # type: ignore[assignment]
     found = json.loads(await _tools(fake, all_containers=True).maconomy_find_containers())
     assert found["count"] == 2
+
+
+def test_an_unreadable_answer_is_told_by_its_shape() -> None:
+    shape = maconomy._shape({"meta": {"n": 3}, "data": [{"x": "a" * 50}]})
+    assert shape == "{'meta': {'n': int}, 'data': [1 × {'x': str('" + "a" * 40 + "'…)}]}"
