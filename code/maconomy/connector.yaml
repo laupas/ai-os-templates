@@ -2,7 +2,9 @@
 # for. Maconomy redeems the Microsoft sign-in code itself (X-OIDC-Code) and answers
 # with a session token, so the connector signs its users in itself: ai-os sends the
 # browser, keeps the token per user and renews it; the server only talks to
-# Maconomy (`server.py sign-in start|finish|refresh`).
+# Maconomy (`server.py sign-in start|finish|refresh`). With a client secret of
+# Maconomy's Entra app the server redeems the code itself and logs in with the ID
+# token (Bearer), keeping Microsoft's refresh token to reopen ended sessions.
 description: >-
   Deltek Maconomy (ERP) of the signed-in user, through the Maconomy RESTful API:
   search and read jobs, customers, timesheets and expense sheets, or any other
@@ -12,6 +14,17 @@ description: >-
 
 sign_in: true
 check: true
+
+variables:
+  - variable: MACONOMY_CLIENT_SECRET
+    label: Client secret of Maconomy's Entra app
+    hint: >-
+      Optional. A client secret of the Entra app Maconomy signs in with (its client
+      id is in GET <API address>/auth/<installation>). With it, ai-os keeps a
+      Microsoft refresh token per user and opens a new Maconomy session whenever
+      Maconomy ends one, so users do not sign in again every day. Users sign in once
+      more after setting it.
+    required: false
 
 # Every change is approved by a human. Before that, the preflight refuses what
 # cannot go through and words the question as old -> new values.

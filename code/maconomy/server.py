@@ -5,9 +5,13 @@ ai-os starts it in these ways:
 - `server.py`: an MCP session over stdio, for a turn. AIOS_ACCESS_TOKEN is the
   user's Maconomy session (a reconnect token), sent as `Authorization: X-Reconnect`.
   The server keeps nothing.
-- `server.py sign-in start|finish|refresh`, JSON on stdin: Maconomy redeems the
-  Microsoft code itself, so ai-os asks the server where to sign in, to log in with
-  the code, and to renew the session. ai-os keeps the token.
+- `server.py sign-in start|finish|refresh`, JSON on stdin: ai-os asks the server
+  where to sign in, to log in with the Microsoft code, and to renew the session.
+  ai-os keeps the token. Without a client secret Maconomy redeems the code itself
+  (X-OIDC-Code) and the session is all there is: once Maconomy ends it, the user
+  signs in again. With MACONOMY_CLIENT_SECRET the server redeems the code, logs in
+  with the ID token (Bearer) and hands ai-os Microsoft's refresh token as well, so
+  an ended session is opened again without the user.
 - `server.py check`: whether the address and installation answer and offer
   Microsoft sign-in. Needs no sign-in.
 
@@ -571,7 +575,88 @@ def oidc_authorization(redirect_uri: str, code: str) -> str:
     return "X-OIDC-Code " + base64.b64encode(grant).decode("ascii")
 
 
-async def sign_in(step: str, asked: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
+SECRET_VARIABLE = "MACONOMY_CLIENT_SECRET"
+"""A client secret of Maconomy's own Entra app, for ai-os. With it, the connector
+redeems the Microsoft code itself and keeps Microsoft's refresh token, so a
+session Maconomy ends (it does, about once a day) is opened again with a fresh ID
+token (`Authorization: Bearer`), without the user."""
+
+
+def client_secret() -> str | None:
+    """The client secret, if set: ai-os leaves an unset variable as `${NAME}`."""
+    value = os.environ.get(SECRET_VARIABLE, "").strip()
+    return value if value and not value.startswith("${") else None
+
+
+class Entra:
+    """Microsoft's token endpoint for Maconomy's own app, as Maconomy publishes it
+    in `GET /auth/<installation>`. Errors carry Microsoft's reason, never a token."""
+
+    def __init__(self, provider: dict[str, Any], secret: str) -> None:
+        self._endpoint = str(provider.get("tokenEndpoint") or "")
+        self._client_id = str(provider["clientID"])
+        self._secret = secret
+        if not self._endpoint.startswith("https://"):
+            raise MaconomyError("Maconomy publishes no Microsoft token endpoint")
+
+    @classmethod
+    async def of(cls, maconomy: Maconomy, secret: str) -> "Entra":
+        providers = (await maconomy.auth_info()).get("openIDProviders") or []
+        if not providers:
+            raise MaconomyError("this installation offers no OpenID (Microsoft) sign-in")
+        return cls(providers[0], secret)
+
+    async def redeem(self, code: str, redirect_uri: str) -> tuple[str, str | None]:
+        """(ID token, refresh token) for a sign-in code."""
+        form = {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri}
+        return await self._token(form)
+
+    async def renew(self, refresh_token: str) -> tuple[str, str | None]:
+        """(ID token, refresh token, maybe a new one) for a refresh token."""
+        return await self._token({"grant_type": "refresh_token", "refresh_token": refresh_token})
+
+    async def _token(self, form: dict[str, str]) -> tuple[str, str | None]:
+        form = {**form, "client_id": self._client_id, "client_secret": self._secret}
+        if "/v2.0/" in self._endpoint:
+            form["scope"] = "openid offline_access"
+        else:  # v1, which Maconomy publishes: tokens for the app itself
+            form["resource"] = self._client_id
+        try:
+            async with (
+                aiohttp.ClientSession(timeout=TIMEOUT) as session,
+                session.post(self._endpoint, data=form) as response,
+            ):
+                status = response.status
+                data = await response.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            raise MaconomyError(f"Microsoft could not be reached: {exc}") from exc
+        if not isinstance(data, dict):
+            data = {}
+        if status != 200 or not data.get("id_token"):
+            reason = str(data.get("error_description") or "no ID token").splitlines()[0]
+            raise MaconomyError(f"Microsoft refused ({data.get('error', status)}): {reason[:200]}")
+        return data["id_token"], data.get("refresh_token")
+
+
+def _held(refresh_token: str) -> dict[str, str | None]:
+    """What ai-os keeps as the refresh token: the Maconomy session alone, or with a
+    secret also Microsoft's refresh token, as JSON."""
+    if refresh_token.startswith("{"):
+        with contextlib.suppress(ValueError):
+            held = json.loads(refresh_token)
+            if isinstance(held, dict) and held.get("session"):
+                return {"session": str(held["session"]), "entra": held.get("entra")}
+    return {"session": refresh_token, "entra": None}
+
+
+def _signed(session: str, entra: str | None, lifetime: int) -> dict[str, Any]:
+    kept = json.dumps({"session": session, "entra": entra}) if entra else session
+    return {"access_token": session, "refresh_token": kept, "expires_in": lifetime}
+
+
+async def sign_in(
+    step: str, asked: dict[str, Any], settings: dict[str, Any], secret: str | None = None
+) -> dict[str, Any]:
     maconomy = Maconomy(settings, None)
     lifetime = int(settings["session_minutes"]) * 60
     if step == "start":
@@ -585,16 +670,31 @@ async def sign_in(step: str, asked: dict[str, Any], settings: dict[str, Any]) ->
             "client_id": provider["clientID"],
             "scopes": ["openid"],
             "params": {"response_mode": "query"},
-            "pkce": False,  # Maconomy redeems the code and sends no verifier
+            "pkce": False,  # whoever redeems the code sends no verifier
         }
     if step == "finish":
-        token = await maconomy.login(oidc_authorization(asked["redirect_uri"], asked["code"]))
-        signed = {"access_token": token, "refresh_token": token, "expires_in": lifetime}
+        entra_token = None
+        if secret:  # redeemed here, so Microsoft's refresh token stays with ai-os
+            entra = await Entra.of(maconomy, secret)
+            id_token, entra_token = await entra.redeem(asked["code"], asked["redirect_uri"])
+            token = await maconomy.login(f"Bearer {id_token}")
+        else:  # Maconomy redeems it: the session is all there is
+            token = await maconomy.login(oidc_authorization(asked["redirect_uri"], asked["code"]))
+        signed = _signed(token, entra_token, lifetime)
         account = await signed_in_account(settings, token)
         return {**signed, "account": account} if account else signed
     if step == "refresh":
-        token = await maconomy.login(f"X-Reconnect {asked['refresh_token']}")
-        return {"access_token": token, "refresh_token": token, "expires_in": lifetime}
+        held = _held(asked["refresh_token"])
+        try:
+            token = await maconomy.login(f"X-Reconnect {held['session']}")
+        except MaconomyError:
+            if not (held["entra"] and secret):
+                raise
+            # Maconomy ended the session: a fresh ID token opens a new one.
+            id_token, renewed = await (await Entra.of(maconomy, secret)).renew(held["entra"])
+            token = await maconomy.login(f"Bearer {id_token}")
+            held["entra"] = renewed or held["entra"]
+        return _signed(token, held["entra"], lifetime)
     raise MaconomyError(f"unknown sign-in step {step}")
 
 
@@ -631,6 +731,10 @@ async def check(settings: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "detail": f"no Microsoft sign-in offered; schemes: {schemes}"}
     names = ", ".join(c.get("name", "?") for c in settings["containers"]) or "none"
     detail = f"Maconomy answers and offers Microsoft sign-in; containers: {names}"
+    if client_secret():
+        detail += "; sessions Maconomy ends are opened again with Microsoft (client secret set)"
+    else:
+        detail += "; no client secret: users sign in again whenever Maconomy ends a session"
     return {"ok": True, "detail": detail}
 
 
@@ -642,7 +746,7 @@ def main() -> None:
     if command == ["sign-in"]:
         try:
             asked = json.loads(sys.stdin.read() or "{}")
-            answer = asyncio.run(sign_in(sys.argv[2], asked, settings))
+            answer = asyncio.run(sign_in(sys.argv[2], asked, settings, client_secret()))
         except MaconomyError as exc:
             raise SystemExit(str(exc)) from None
         print(json.dumps(answer))

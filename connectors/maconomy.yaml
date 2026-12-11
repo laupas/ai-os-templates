@@ -7,7 +7,7 @@ shared_fallback: false
 store:
   title: Deltek Maconomy
   category: Business
-  version: "0.2.0"
+  version: "0.3.0"
   author: ai-os templates
   license: MIT
   homepage: https://www.deltek.com/en/products/project-erp/maconomy
@@ -44,6 +44,12 @@ store:
        [Entra admin center](https://entra.microsoft.com/), **App registrations, All
        applications**, that app, **Authentication**: add the platform *Web* redirect
        URI `https://<your ai-os address>/api/oauth/callback`.
-    3. Check the **Containers** list against your installation (the README's
+    3. Optional, so users stay signed in: Maconomy ends its sessions about once a
+       day. Add a client secret to Maconomy's Entra app (**Certificates & secrets**,
+       a new one for ai-os; copy its **Value**) and set it as the connector's
+       variable `MACONOMY_CLIENT_SECRET`. The connector then keeps a Microsoft
+       refresh token per user and opens a new session whenever Maconomy ends one.
+       Users who signed in before sign in once more.
+    4. Check the **Containers** list against your installation (the README's
        first-run checklist does it): names and fields can differ between
        installations. Key fields come from Maconomy itself.

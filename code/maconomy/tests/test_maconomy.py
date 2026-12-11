@@ -57,13 +57,18 @@ class FakeMaconomy:
         self.records: dict[str, dict] = {}
         self.loaded: dict = {}
         self.updated: dict | None = None
+        self.entra: dict[str, str] = {"rt-1": "rt-2", "rt-2": "rt-3"}
+        """Microsoft's refresh tokens that work, and the one each renews to."""
+        self.maconomy_ends_sessions = False
         app = web.Application()
         app.router.add_route("*", "/{path:.*}", self._handle)
         self.server = TestServer(app)
 
     async def _handle(self, request: web.Request) -> web.Response:
-        body = await request.json() if request.can_read_body else None
         path = request.rel_url.raw_path
+        if path == "/tenant/oauth2/token":
+            return await self._token(request)
+        body = await request.json() if request.can_read_body else None
         key = f"{request.method} {path}"
         self.requests.append(
             {
@@ -79,8 +84,9 @@ class FakeMaconomy:
             status, answer, headers = self.answers[key]
             return web.json_response(answer, status=status, headers=headers)
         if key == "GET /api/auth/inst":
+            provider = {**PROVIDER, "tokenEndpoint": self.token_endpoint}
             return web.json_response(
-                {"authentication": {"schemes": {"x-oidc-code": {}}, "openIDProviders": [PROVIDER]}}
+                {"authentication": {"schemes": {"x-oidc-code": {}}, "openIDProviders": [provider]}}
             )
         if key == "GET /api/auth/inst/login":
             auth = request.headers.get("Authorization", "")
@@ -88,8 +94,10 @@ class FakeMaconomy:
                 grant = base64.b64decode(auth.split(" ", 1)[1]).decode()
                 if grant == "<https://ai-os.example/api/oauth/callback>:good":
                     return web.Response(status=204, headers={"Maconomy-Reconnect": "session-1"})
-            if auth == "X-Reconnect session-1":
+            if auth == "X-Reconnect session-1" and not self.maconomy_ends_sessions:
                 return web.Response(status=204, headers={"Maconomy-Reconnect": "session-2"})
+            if auth.startswith("Bearer id-token-for-"):
+                return web.Response(status=204, headers={"Maconomy-Reconnect": "session-b"})
             return web.json_response({"errorMessage": "Domain login failed"}, status=401)
         parts = path.split("/")  # '', api, containers, inst, <container>, ...
         container = parts[4] if len(parts) > 4 else ""
@@ -127,6 +135,29 @@ class FakeMaconomy:
             return web.json_response({})
         return web.json_response({"errorMessage": f"no fake for {key}"}, status=404)
 
+    @property
+    def token_endpoint(self) -> str:
+        # Maconomy publishes https; the fake runs on http, so tests swap it below.
+        return str(self.server.make_url("/tenant/oauth2/token"))
+
+    async def _token(self, request: web.Request) -> web.Response:
+        form = dict(await request.post())
+        self.requests.append({"key": "POST token", "body": form})
+        if form.get("client_secret") != "s3cret":
+            return web.json_response(
+                {"error": "invalid_client", "error_description": "AADSTS7000215: bad secret"},
+                status=401,
+            )
+        if form["grant_type"] == "authorization_code" and form.get("code") == "good":
+            return web.json_response({"id_token": "id-token-for-code", "refresh_token": "rt-1"})
+        renewed = self.entra.get(str(form.get("refresh_token")))
+        if form["grant_type"] == "refresh_token" and renewed:
+            return web.json_response({"id_token": "id-token-for-rt", "refresh_token": renewed})
+        return web.json_response(
+            {"error": "invalid_grant", "error_description": "AADSTS70008: expired\nTrace"},
+            status=400,
+        )
+
     def settings(self, **more: object) -> dict:
         return (
             maconomy.DEFAULTS
@@ -144,9 +175,16 @@ class FakeMaconomy:
 
 
 @pytest.fixture
-async def fake():  # type: ignore[no-untyped-def]
+async def fake(monkeypatch):  # type: ignore[no-untyped-def]
     server = FakeMaconomy()
     await server.server.start_server()
+    real = maconomy.Entra.__init__
+
+    def over_http(self, provider, secret):  # type: ignore[no-untyped-def]
+        real(self, {**provider, "tokenEndpoint": "https://placeholder"}, secret)
+        self._endpoint = provider["tokenEndpoint"]
+
+    monkeypatch.setattr(maconomy.Entra, "__init__", over_http)
     yield server
     await server.server.close()
 
@@ -453,3 +491,58 @@ def test_the_human_is_asked_old_and_new_and_spared_what_cannot_go_through() -> N
     assert "deny" in maconomy.preflight(
         "maconomy_update", {**no_old, "expected": {"jobname": "y"}}, read_only
     )
+
+
+CALLBACK = "https://ai-os.example/api/oauth/callback"
+
+
+async def test_with_a_secret_the_code_is_redeemed_here_and_maconomy_takes_the_id_token(
+    fake,
+) -> None:
+    asked = {"code": "good", "redirect_uri": CALLBACK}
+    signed = await maconomy.sign_in("finish", asked, fake.settings(), "s3cret")
+    assert signed["access_token"] == "session-b"
+    assert json.loads(signed["refresh_token"]) == {"session": "session-b", "entra": "rt-1"}
+    redeemed = fake.sent("POST token")[-1]["body"]
+    assert redeemed["redirect_uri"] == CALLBACK and redeemed["resource"] == "maconomy-client"
+    assert fake.sent("GET /api/auth/inst/login")[-1]["auth"] == "Bearer id-token-for-code"
+
+
+async def test_a_live_session_is_renewed_without_asking_microsoft(fake) -> None:
+    held = json.dumps({"session": "session-1", "entra": "rt-1"})
+    renewed = await maconomy.sign_in("refresh", {"refresh_token": held}, fake.settings(), "s3cret")
+    assert json.loads(renewed["refresh_token"]) == {"session": "session-2", "entra": "rt-1"}
+    assert not fake.sent("POST token")
+
+
+async def test_a_session_maconomy_ended_is_opened_again_with_a_fresh_id_token(fake) -> None:
+    fake.maconomy_ends_sessions = True
+    held = json.dumps({"session": "session-1", "entra": "rt-1"})
+    renewed = await maconomy.sign_in("refresh", {"refresh_token": held}, fake.settings(), "s3cret")
+    assert renewed["access_token"] == "session-b"
+    assert json.loads(renewed["refresh_token"]) == {"session": "session-b", "entra": "rt-2"}
+    assert fake.sent("GET /api/auth/inst/login")[-1]["auth"] == "Bearer id-token-for-rt"
+
+
+async def test_an_expired_microsoft_sign_in_says_why_and_never_shows_a_token(fake) -> None:
+    fake.maconomy_ends_sessions = True
+    held = json.dumps({"session": "session-1", "entra": "rt-dead"})
+    with pytest.raises(maconomy.MaconomyError) as refused:
+        await maconomy.sign_in("refresh", {"refresh_token": held}, fake.settings(), "s3cret")
+    assert "invalid_grant" in str(refused.value) and "Trace" not in str(refused.value)
+    assert "rt-dead" not in str(refused.value) and "session-1" not in str(refused.value)
+
+
+async def test_without_a_secret_an_ended_session_needs_a_new_sign_in(fake) -> None:
+    fake.maconomy_ends_sessions = True
+    held = json.dumps({"session": "session-1", "entra": "rt-1"})
+    with pytest.raises(maconomy.MaconomyError):
+        await maconomy.sign_in("refresh", {"refresh_token": held}, fake.settings())
+    assert not fake.sent("POST token")
+
+
+async def test_an_unset_secret_variable_counts_as_none(monkeypatch) -> None:
+    monkeypatch.setenv("MACONOMY_CLIENT_SECRET", "${MACONOMY_CLIENT_SECRET}")
+    assert maconomy.client_secret() is None
+    monkeypatch.setenv("MACONOMY_CLIENT_SECRET", "s3cret")
+    assert maconomy.client_secret() == "s3cret"

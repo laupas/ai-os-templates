@@ -10,6 +10,7 @@ only reads; every user sees what they see in Maconomy.
 | `server.py` | the MCP server, the sign-in steps ai-os asks for, `check` |
 | `local_login.py` | Microsoft sign-in outside ai-os (Claude Code, Claude Desktop, the checklist) |
 | `checklist.py` | the first-run checklist, against the live system |
+| `agents/maconomy.md` | an agent that comes with it |
 | `tests/` | its own tests, against a fake Maconomy |
 
 ## Tools
@@ -48,6 +49,30 @@ or later):
   session token (`X-Reconnect`), which keeps the session alive and takes a new token
   if Maconomy hands one out. ai-os renews about every *Session renewal* minutes.
 - The token is kept by ai-os, encrypted, per user; the server keeps nothing.
+
+### Staying signed in (client secret)
+
+Maconomy ends its sessions on its own, about once a day (on arcon around 11 hours
+after the sign-in), and a reconnect token cannot bring an ended one back. Maconomy
+also accepts a Microsoft ID token for its app (`Authorization: Bearer <id_token>`
+to `/auth/<shortname>/login`), so with a client secret the connector keeps users
+signed in:
+
+- Set the variable `MACONOMY_CLIENT_SECRET` on the connector: a client secret of
+  Maconomy's Entra app (Certificates & secrets). Add a new one for ai-os; leave the
+  one Deltek uses alone.
+- `sign-in finish` then redeems the code at Maconomy's published token endpoint
+  itself, logs in with the ID token, and hands ai-os both the session and
+  Microsoft's refresh token (as one JSON value in `refresh_token`).
+- `sign-in refresh` renews the session with `X-Reconnect`; when Maconomy refuses,
+  it gets a fresh ID token with the refresh token and logs in with `Bearer`.
+  Microsoft rotates the refresh token, and it stays valid as long as it is used
+  within 90 days, unless the password is reset, sessions are revoked, or a
+  Conditional Access sign-in frequency applies.
+- Users who signed in before the secret was set sign in once more.
+
+Without the secret it works as before, and users sign in again whenever Maconomy
+ends a session.
 
 **Once:** Maconomy's Entra app (its client id is in `GET /auth/<shortname>`,
 `openIDProviders[0].clientID`) must accept ai-os's callback,
