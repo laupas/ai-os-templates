@@ -222,35 +222,47 @@ def container_names(data: Any, shortname: str) -> dict[str, str]:
     """Container name to its title, from what `GET /containers/<installation>` answers.
 
     The answer is read loosely, since its shape differs between versions: any link
-    (`href`) to `/containers/<installation>/<name>`, any object with a
-    `containerName` or (inside a list) a `name`, and a plain list of names (the whole
-    answer, or under `containers`)."""
+    to `/containers/<installation>/<name>…` (a template or a deeper path too), any
+    key `container:<name>`, any object with a `containerName` or (inside a list) a
+    `name`, a plain list of names (the whole answer, or under `containers`), and,
+    when none of these is there, the answer's own keys when they look like names."""
     found: dict[str, str] = {}
-    link = re.compile(r"/containers/" + re.escape(quote(shortname, safe="")) + r"/([^/;?#]+)$")
+    link = re.compile(
+        r"/containers/" + re.escape(quote(shortname, safe="")) + r"/([A-Za-z0-9_]+)", re.I
+    )
+    rel = re.compile(r"^container:([A-Za-z0-9_]+)$", re.I)
 
-    def title(item: dict[str, Any]) -> str:
+    def title(item: Any) -> str:
+        if not isinstance(item, dict):
+            return ""
         return str(item.get("title") or item.get("label") or item.get("description") or "")
 
-    def walk(value: Any, in_list: bool, names_here: bool) -> None:
+    def walk(value: Any, in_list: bool, names_here: bool, parent: Any = None) -> None:
         if isinstance(value, dict):
             name = value.get("containerName") or (value.get("name") if in_list else None)
-            href = value.get("href")
-            matched = link.search(href) if isinstance(href, str) else None
             if isinstance(name, str) and name:
                 found.setdefault(name, title(value))
-            elif matched:
-                found.setdefault(matched.group(1), title(value))
             for key, child in value.items():
-                walk(child, False, key == "containers")
+                matched = rel.match(str(key))
+                if matched:
+                    found.setdefault(matched.group(1), title(child))
+                walk(child, False, key == "containers", value)
         elif isinstance(value, list):
             for child in value:
-                if isinstance(child, str):
-                    if names_here and child:  # a plain list of names
-                        found.setdefault(child, "")
+                if isinstance(child, str) and names_here and child:  # a plain list of names
+                    found.setdefault(child, "")
                 else:
-                    walk(child, True, False)
+                    walk(child, True, False, parent)
+        elif isinstance(value, str):
+            for matched in link.finditer(value):
+                found.setdefault(matched.group(1), title(parent))
 
     walk(data, False, True)
+    if not found and isinstance(data, dict):
+        named = re.compile(r"^[a-z][a-z0-9_]*$")
+        top = data.get("containers") if isinstance(data.get("containers"), dict) else data
+        skip = {"meta", "links", "self", "href", "containers"}
+        found = {k: title(v) for k, v in top.items() if named.match(k) and k not in skip}
     return found
 
 
@@ -370,7 +382,9 @@ class Tools:
         data, _ = await self._maconomy.call("GET", url)
         names = container_names(data, self._maconomy.shortname)
         if not names:
-            raise MaconomyError(f"Maconomy named no containers: {_message(data)}")
+            raise MaconomyError(
+                "no container names found in Maconomy's answer: " + json.dumps(data)[:1500]
+            )
         words = (text or "").lower().split()
         found = [
             {"name": name, **({"title": title} if title else {})}

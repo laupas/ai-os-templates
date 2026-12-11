@@ -629,7 +629,29 @@ def test_container_names_are_read_from_any_shape_of_answer() -> None:
         "dplopportunityhome": "Opportunities",
         "payroll": "",
     }
-    assert names({"schemes": ["a"], "links": {"self": {"href": "/containers/inst"}}}, "inst") == {}
+    assert names({"links": {"self": {"href": "/containers/inst"}}}, "inst") == {}
+    # links that go deeper, are templates, or name the installation in another case
+    assert names(
+        {
+            "absencecalendarlines": {
+                "href": "https://x/containers/inst/absencecalendarlines/specification"
+            },
+            "jobs": {"links": [{"rel": "x", "href": "/containers/INST/jobs{?fields}"}]},
+        },
+        "inst",
+    ) == {"absencecalendarlines": "", "jobs": ""}
+    assert names({"links": {"container:opportunities": {"title": "Opportunities"}}}, "inst") == {
+        "opportunities": "Opportunities"
+    }
+    # nothing else to go by: the answer's own keys
+    assert names({"absencecalendarlines": {}, "opportunities": {"x": 1}}, "inst") == {
+        "absencecalendarlines": "",
+        "opportunities": "",
+    }
+    assert names({"containers": {"jobs": 1, "timesheets": 2}}, "inst") == {
+        "jobs": "",
+        "timesheets": "",
+    }
 
 
 async def test_a_bare_list_answer_is_kept(fake) -> None:
