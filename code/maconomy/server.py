@@ -736,21 +736,24 @@ class Entra:
             raise MaconomyError("this installation offers no OpenID (Microsoft) sign-in")
         return cls(providers[0], secret)
 
-    async def redeem(self, code: str, redirect_uri: str) -> tuple[str, str | None]:
-        """(ID token, refresh token) for a sign-in code."""
+    async def redeem(self, code: str, redirect_uri: str) -> tuple[list[str], str | None]:
+        """(tokens to log in with, refresh token) for a sign-in code."""
         form = {"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri}
         return await self._token(form)
 
-    async def renew(self, refresh_token: str) -> tuple[str, str | None]:
-        """(ID token, refresh token, maybe a new one) for a refresh token."""
+    async def renew(self, refresh_token: str) -> tuple[list[str], str | None]:
+        """(tokens to log in with, refresh token, maybe a new one) for a refresh token."""
         return await self._token({"grant_type": "refresh_token", "refresh_token": refresh_token})
 
-    async def _token(self, form: dict[str, str]) -> tuple[str, str | None]:
+    async def _token(self, form: dict[str, str]) -> tuple[list[str], str | None]:
+        """The ID token and then the access token, as far as Microsoft sent them:
+        Maconomy takes the ID token, and v1 leaves it out of some renewals."""
         form = {**form, "client_id": self._client_id, "client_secret": self._secret}
         if "/v2.0/" in self._endpoint:
             form["scope"] = "openid offline_access"
         else:  # v1, which Maconomy publishes: tokens for the app itself
             form["resource"] = self._client_id
+            form["scope"] = "openid"
         try:
             async with (
                 aiohttp.ClientSession(timeout=TIMEOUT) as session,
@@ -762,10 +765,23 @@ class Entra:
             raise MaconomyError(f"Microsoft could not be reached: {exc}") from exc
         if not isinstance(data, dict):
             data = {}
-        if status != 200 or not data.get("id_token"):
-            reason = str(data.get("error_description") or "no ID token").splitlines()[0]
+        tokens = [str(data[k]) for k in ("id_token", "access_token") if data.get(k)]
+        if status != 200 or not tokens:
+            reason = str(data.get("error_description") or "no token").splitlines()[0]
             raise MaconomyError(f"Microsoft refused ({data.get('error', status)}): {reason[:200]}")
-        return data["id_token"], data.get("refresh_token")
+        return tokens, data.get("refresh_token")
+
+
+async def bearer_login(maconomy: Maconomy, tokens: list[str]) -> str:
+    """A Maconomy session for the first of Microsoft's tokens Maconomy takes."""
+    refused: MaconomyError | None = None
+    for token in tokens:
+        try:
+            return await maconomy.login(f"Bearer {token}")
+        except MaconomyError as exc:
+            refused = exc
+    assert refused is not None  # Entra hands out at least one token
+    raise refused
 
 
 def _held(refresh_token: str) -> dict[str, str | None]:
@@ -806,8 +822,8 @@ async def sign_in(
         entra_token = None
         if secret:  # redeemed here, so Microsoft's refresh token stays with ai-os
             entra = await Entra.of(maconomy, secret)
-            id_token, entra_token = await entra.redeem(asked["code"], asked["redirect_uri"])
-            token = await maconomy.login(f"Bearer {id_token}")
+            tokens, entra_token = await entra.redeem(asked["code"], asked["redirect_uri"])
+            token = await bearer_login(maconomy, tokens)
         else:  # Maconomy redeems it: the session is all there is
             token = await maconomy.login(oidc_authorization(asked["redirect_uri"], asked["code"]))
         signed = _signed(token, entra_token, lifetime)
@@ -821,8 +837,8 @@ async def sign_in(
             if not (held["entra"] and secret):
                 raise
             # Maconomy ended the session: a fresh ID token opens a new one.
-            id_token, renewed = await (await Entra.of(maconomy, secret)).renew(held["entra"])
-            token = await maconomy.login(f"Bearer {id_token}")
+            tokens, renewed = await (await Entra.of(maconomy, secret)).renew(held["entra"])
+            token = await bearer_login(maconomy, tokens)
             held["entra"] = renewed or held["entra"]
         return _signed(token, held["entra"], lifetime)
     raise MaconomyError(f"unknown sign-in step {step}")

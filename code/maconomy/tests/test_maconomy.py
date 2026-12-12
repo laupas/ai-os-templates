@@ -75,6 +75,8 @@ class FakeMaconomy:
         self.entra: dict[str, str] = {"rt-1": "rt-2", "rt-2": "rt-3"}
         """Microsoft's refresh tokens that work, and the one each renews to."""
         self.maconomy_ends_sessions = False
+        self.renewals_without_id_token = False
+        self.maconomy_takes_access_tokens = True
         app = web.Application()
         app.router.add_route("*", "/{path:.*}", self._handle)
         self.server = TestServer(app)
@@ -111,7 +113,8 @@ class FakeMaconomy:
                     return web.Response(status=204, headers={"Maconomy-Reconnect": "session-1"})
             if auth == "X-Reconnect session-1" and not self.maconomy_ends_sessions:
                 return web.Response(status=204, headers={"Maconomy-Reconnect": "session-2"})
-            if auth.startswith("Bearer id-token-for-"):
+            takes_it = auth.startswith("Bearer at-") and self.maconomy_takes_access_tokens
+            if auth.startswith("Bearer id-token-for-") or takes_it:
                 return web.Response(status=204, headers={"Maconomy-Reconnect": "session-b"})
             return web.json_response({"errorMessage": "Domain login failed"}, status=401)
         parts = path.split("/")  # '', api, containers, inst, <container>, ...
@@ -167,6 +170,8 @@ class FakeMaconomy:
             return web.json_response({"id_token": "id-token-for-code", "refresh_token": "rt-1"})
         renewed = self.entra.get(str(form.get("refresh_token")))
         if form["grant_type"] == "refresh_token" and renewed:
+            if self.renewals_without_id_token:  # as v1 does, seen on arcon
+                return web.json_response({"access_token": "at-for-rt", "refresh_token": renewed})
             return web.json_response({"id_token": "id-token-for-rt", "refresh_token": renewed})
         return web.json_response(
             {"error": "invalid_grant", "error_description": "AADSTS70008: expired\nTrace"},
@@ -703,3 +708,23 @@ async def test_find_containers_filters_maconomys_container_names(fake) -> None:
     )
     assert [c["name"] for c in found["containers"]] == ["api_opportunitybudgets", "opportunities"]
     assert found["of"] == 3
+
+
+async def test_a_renewal_without_an_id_token_logs_in_with_the_access_token(fake) -> None:
+    fake.maconomy_ends_sessions = True
+    fake.renewals_without_id_token = True
+    held = json.dumps({"session": "session-1", "entra": "rt-1"})
+    renewed = await maconomy.sign_in("refresh", {"refresh_token": held}, fake.settings(), "s3cret")
+    assert renewed["access_token"] == "session-b"
+    assert fake.sent("POST token")[-1]["body"]["scope"] == "openid"
+    assert fake.sent("GET /api/auth/inst/login")[-1]["auth"] == "Bearer at-for-rt"
+
+
+async def test_maconomys_refusal_of_every_token_is_passed_on(fake) -> None:
+    fake.maconomy_ends_sessions = True
+    fake.renewals_without_id_token = True
+    fake.maconomy_takes_access_tokens = False
+    held = json.dumps({"session": "session-1", "entra": "rt-1"})
+    with pytest.raises(maconomy.MaconomyError) as refused:
+        await maconomy.sign_in("refresh", {"refresh_token": held}, fake.settings(), "s3cret")
+    assert "Domain login failed" in str(refused.value) and "at-for-rt" not in str(refused.value)
