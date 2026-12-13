@@ -11,7 +11,7 @@ shared_fallback: false
 store:
   title: GitHub (read-only)
   category: Developer
-  version: "1.0.0"
+  version: "1.1.0"
   author: ai-os templates
   license: MIT
   homepage: https://github.com/github/github-mcp-server
@@ -19,23 +19,40 @@ store:
   - github
   - developer
   - read-only
-  notes: 'GitHub''s hosted MCP server, on its read-only endpoint: agents can read but never
+  notes: |
+    Uses GitHub's own hosted MCP server on its **read-only** endpoint: agents can
+    read repositories, code, commits, issues, pull requests, releases and Actions
+    runs and logs, but never change anything on GitHub, whatever the token allows.
+    One token is shared by everyone who may use the connector, so they all see what
+    that token sees.
 
-    change anything on GitHub.
+    Create a **fine-grained personal access token** once:
 
+    1. On GitHub, open **Settings, Developer settings, Personal access tokens,
+       Fine-grained tokens** ([direct link](https://github.com/settings/personal-access-tokens)),
+       and choose **Generate new token**.
+    2. **Token name**: e.g. `ai-os`. **Expiration**: up to a year (your
+       organisation may allow less). When it expires, the connector stops working
+       until you paste a new token.
+    3. **Resource owner**: your own account, or the organisation whose repositories
+       ai-os should read. A fine-grained token covers **one** owner. If the
+       organisation requires approval, the token stays *pending* until an
+       organisation owner approves it.
+    4. **Repository access**: **Only select repositories** (recommended) and pick
+       them, or **All repositories**. Public repositories of others can be read
+       either way.
+    5. **Permissions, Repository permissions**: set each of these to **Read-only**:
+       **Actions**, **Contents**, **Issues**, **Pull requests**. **Metadata** is
+       read-only and always included. Leave everything else at *No access*.
+    6. **Generate token**, copy it (GitHub shows it only once) and paste it below.
 
-    Create a **fine-grained personal access token** (GitHub, Settings, Developer
+    To change it later, set `GITHUB_MCP_TOKEN` on the console's **Variables** page;
+    the next turn uses the new value, no restart needed.
 
-    settings, Personal access tokens, Fine-grained tokens) with read-only access to the
-
-    repositories you want ai-os to see: Contents, Issues, Pull requests, Actions and
-
-    Metadata. Paste it below.
-
-    '
+    Who may use it at all is set on the connector's access list.
   variables:
   - variable: GITHUB_MCP_TOKEN
     label: GitHub token
-    hint: A fine-grained personal access token with read-only permissions.
+    hint: 'GitHub, Settings, Developer settings, Fine-grained tokens: Actions, Contents, Issues, Pull requests read-only.'
     secret: true
     required: true
