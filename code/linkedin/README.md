@@ -50,6 +50,7 @@ config:
     client_id: ${LINKEDIN_CLIENT_ID}
     client_secret: ${LINKEDIN_CLIENT_SECRET}
     auth_method: client_secret_post
+    pkce: false          # LinkedIn fails the token step with PKCE
     scopes: [openid, profile, email, w_member_social]
 sign_in: per_user
 ```
@@ -58,4 +59,4 @@ The LinkedIn app needs the products *Share on LinkedIn* and *Sign In with Linked
 using OpenID Connect*, and ai-os's `/api/oauth/callback` as an authorized redirect
 URL.
 
-Needs ai-os with sign-in for code connectors (`AIOS_ACCESS_TOKEN`).
+Needs ai-os 2.22.0 or later (`pkce: false`).

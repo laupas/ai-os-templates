@@ -7,6 +7,7 @@ config:
     client_id: ${LINKEDIN_CLIENT_ID}
     client_secret: ${LINKEDIN_CLIENT_SECRET}
     auth_method: client_secret_post
+    pkce: false
     scopes:
     - openid
     - profile
@@ -18,7 +19,7 @@ shared_fallback: false
 store:
   title: LinkedIn
   category: Social media
-  version: "1.0.0"
+  version: "1.0.1"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/share-on-linkedin
@@ -58,6 +59,9 @@ store:
        (on your own machine: `http://localhost:8080/api/oauth/callback`).
     4. **Auth, Application credentials**: copy the client id and the primary client
        secret, and paste them below.
+
+    Needs ai-os 2.22.0 or later: LinkedIn fails the sign-in ("Client
+    authentication failed") when it carries PKCE, and `pkce: false` turns that off.
 
     Who may use it at all is set on the connector's access list.
   variables:
