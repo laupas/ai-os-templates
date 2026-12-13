@@ -1,17 +1,20 @@
 # LinkedIn, in the account of whoever the turn is for. ai-os signs each user in with
 # the connector's `oauth:` client and hands the server that user's access token as
-# AIOS_ACCESS_TOKEN; the server keeps nothing. LinkedIn's self-serve products let it
-# post as the member, not read the feed, messages or profiles.
+# AIOS_ACCESS_TOKEN; the server keeps nothing. As a member (Share on LinkedIn) it
+# posts and deletes, nothing else; with `organization_id` it acts as that company
+# page (Community Management API), which also reads the page's posts and comments.
 description: >-
-  Posts on the signed-in member's own LinkedIn profile: text, a shared link or an
-  image, public or for connections only; deletes such a post again. LinkedIn's
-  "Share on LinkedIn", with each user's own account.
+  Posts on LinkedIn: on the signed-in member's own profile (text, a shared link or an
+  image, public or for connections only), or, with a page set, as that company page;
+  deletes such a post again. As a page it also lists the page's posts and their
+  comments and comments as the page.
 
 # Everything that goes out on LinkedIn is approved by a human.
 approval:
   always:
   - create_post
   - delete_post
+  - create_comment
 
 settings:
   type: object
@@ -25,3 +28,23 @@ settings:
       description: >-
         Who sees a post when the agent does not say: PUBLIC (anyone) or CONNECTIONS
         (first-degree connections only).
+    organization_id:
+      type: string
+      title: Post as page
+      default: ""
+      x-locked: true
+      description: >-
+        Empty: posts go on the signed-in member's own profile. A company page's number
+        (as in linkedin.com/company/<number>/admin) or its link: posts go out as that
+        page. Needs a LinkedIn app with the Community Management API and the scopes
+        w_organization_social and r_organization_social; who signs in must be an
+        administrator or content admin of the page.
+    api_version:
+      type: string
+      title: LinkedIn API version
+      default: "202611"
+      x-locked: true
+      description: >-
+        The LinkedIn-Version (YYYYMM) of page calls. LinkedIn keeps a version for about
+        a year; when it answers that the version is no longer supported, set a newer
+        one.

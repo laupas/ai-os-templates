@@ -231,6 +231,196 @@ async def test_linkedin_errors_are_passed_on(api) -> None:
         await _tools(api).create_post("Again")
 
 
+ORG = "urn:li:organization:121344032"
+
+
+def _page(fake: FakeLinkedIn) -> linkedin.Tools:
+    fake.answers["POST /rest/posts"] = (201, {}, {"x-restli-id": "urn:li:share:9001"})
+    return linkedin.Tools(linkedin.LinkedIn("tok", fake.base), organization="121344032")
+
+
+def _sent(fake: FakeLinkedIn, key: str) -> dict:
+    return next(r for r in fake.requests if r["key"] == key)
+
+
+async def test_the_page_is_read_from_its_number_urn_or_link() -> None:
+    for value in ["121344032", ORG, "https://www.linkedin.com/company/121344032/admin/dashboard/"]:
+        assert linkedin._organization(value) == ORG
+    assert linkedin._organization("") is None
+
+
+async def test_a_bad_page_setting_is_said_on_every_call(api) -> None:
+    tools = linkedin.Tools(linkedin.LinkedIn("tok", api.base), organization="helpino")
+    with pytest.raises(linkedin.LinkedInError, match="organization_id"):
+        await tools.create_post("Hi")
+    assert api.requests == []
+
+
+async def test_whoami_as_a_page_names_the_page(api) -> None:
+    api.answers["GET /rest/organizations/121344032"] = (
+        200,
+        {"localizedName": "Helpino AI", "vanityName": "helpino-ai"},
+    )
+    page = json.loads(await _page(api).whoami())
+    assert page["name"] == "Helpino AI" and page["page_urn"] == ORG
+    assert page["posts_as"] == "page"
+    sent = api.requests[0]["headers"]
+    assert sent["LinkedIn-Version"] == "202611" and sent["X-Restli-Protocol-Version"] == "2.0.0"
+
+
+async def test_a_page_posts_as_the_page_with_escaped_text(api) -> None:
+    answer = json.loads(await _page(api).create_post("Hello (world) *now* #AI @you"))
+    assert answer["post_urn"] == "urn:li:share:9001" and answer["posted_as"] == ORG
+    body = _sent(api, "POST /rest/posts")["body"]
+    assert body["author"] == ORG and body["visibility"] == "PUBLIC"
+    assert body["commentary"] == "Hello \\(world\\) \\*now\\* #AI \\@you"
+    assert body["lifecycleState"] == "PUBLISHED" and "content" not in body
+    assert not any(r["key"] == "GET /v2/userinfo" for r in api.requests)
+
+
+async def test_a_page_does_not_post_for_connections_only(api) -> None:
+    with pytest.raises(linkedin.LinkedInError, match="publicly"):
+        await _page(api).create_post("x", visibility="CONNECTIONS")
+
+
+async def test_a_page_link_card_takes_the_image_as_its_picture(api, monkeypatch) -> None:
+    upload = f"{api.base}/upload/img"
+    api.answers["POST /rest/images"] = (
+        200,
+        {"value": {"uploadUrl": upload, "image": "urn:li:image:C9"}},
+    )
+
+    async def fetch(url: str) -> tuple[bytes, str]:
+        return PNG, "image/png"
+
+    monkeypatch.setattr(linkedin, "_fetch_image", fetch)
+    await _page(api).create_post(
+        "Read this", link_url="https://helpino.ai/blog", image_url="https://x.example/a.png"
+    )
+    init = _sent(api, "POST /rest/images")
+    assert init["query"] == {"action": "initializeUpload"}
+    assert init["body"] == {"initializeUploadRequest": {"owner": ORG}}
+    assert _sent(api, "PUT /upload/img")["body"] == PNG
+    assert _sent(api, "POST /rest/posts")["body"]["content"] == {
+        "article": {
+            "source": "https://helpino.ai/blog",
+            "title": "https://helpino.ai/blog",
+            "thumbnail": "urn:li:image:C9",
+        }
+    }
+
+
+async def test_a_page_image_post_carries_alt_text(api, monkeypatch) -> None:
+    api.answers["POST /rest/images"] = (
+        200,
+        {"value": {"uploadUrl": f"{api.base}/upload/i", "image": "urn:li:image:C1"}},
+    )
+
+    async def fetch(url: str) -> tuple[bytes, str]:
+        return PNG, "image/png"
+
+    monkeypatch.setattr(linkedin, "_fetch_image", fetch)
+    await _page(api).create_post("Look", image_url="https://x.example/a.png", image_description="A")
+    content = _sent(api, "POST /rest/posts")["body"]["content"]
+    assert content == {"media": {"id": "urn:li:image:C1", "altText": "A"}}
+
+
+async def test_a_page_deletes_through_the_posts_api(api) -> None:
+    await _page(api).delete_post("urn:li:share:9001")
+    sent = api.requests[0]
+    assert (sent["key"].split()[0], sent["raw_path"]) == (
+        "DELETE",
+        "/rest/posts/urn%3Ali%3Ashare%3A9001",
+    )
+    assert sent["headers"]["X-RestLi-Method"] == "DELETE"
+
+
+async def test_a_page_lists_its_posts(api) -> None:
+    api.answers["GET /rest/posts"] = (
+        200,
+        {
+            "elements": [
+                {
+                    "id": "urn:li:share:1",
+                    "commentary": "Hi",
+                    "publishedAt": 1765000000000,
+                    "lifecycleState": "PUBLISHED",
+                    "visibility": "PUBLIC",
+                    "content": {"article": {}},
+                }
+            ]
+        },
+    )
+    listed = json.loads(await _page(api).list_posts(limit=5))
+    assert listed["complete"] is True
+    assert listed["posts"][0]["post_urn"] == "urn:li:share:1"
+    assert listed["posts"][0]["published_at"] == "2025-12-06T05:46:40Z"
+    assert listed["posts"][0]["carries"] == ["article"]
+    sent = api.requests[0]
+    assert "author=urn%3Ali%3Aorganization%3A121344032&q=author&count=5" in sent["raw_path"]
+    assert sent["headers"]["X-RestLi-Method"] == "FINDER"
+
+
+async def test_a_page_reads_and_answers_comments(api) -> None:
+    comment = "urn:li:comment:(urn:li:activity:7,42)"
+    path = "/rest/socialActions/urn:li:share:1/comments"
+    api.answers[f"GET {path}"] = (
+        200,
+        {
+            "elements": [
+                {
+                    "commentUrn": comment,
+                    "actor": "urn:li:person:x",
+                    "message": {"text": "Nice"},
+                    "created": {"time": 1765000000000},
+                }
+            ]
+        },
+    )
+    tools = _page(api)
+    listed = json.loads(await tools.list_comments("urn:li:share:1"))
+    assert listed["comments"][0] == {
+        "comment_urn": comment,
+        "by": "urn:li:person:x",
+        "text": "Nice",
+        "at": "2025-12-06T05:46:40Z",
+        "reply_to": None,
+    }
+    await tools.create_comment("urn:li:share:1", "Thanks!", reply_to=comment)
+    sent = api.requests[-1]
+    encoded = linkedin.quote(comment, safe="")
+    assert sent["raw_path"] == f"/rest/socialActions/{encoded}/comments"
+    assert sent["body"] == {
+        "actor": ORG,
+        "object": "urn:li:share:1",
+        "message": {"text": "Thanks!"},
+        "parentComment": comment,
+    }
+
+
+async def test_a_member_connector_reads_nothing(api) -> None:
+    with pytest.raises(linkedin.LinkedInError, match="company page"):
+        await _tools(api).list_posts()
+    assert api.requests == []
+
+
+async def _offered(settings: dict) -> list[str]:
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[str(SERVER)],
+        env={"AIOS_CONNECTOR_SETTINGS": json.dumps(settings), "PATH": os.environ["PATH"]},
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        return sorted(t.name for t in (await session.list_tools()).tools)
+
+
+async def test_a_page_connector_offers_the_reading_tools() -> None:
+    assert await _offered({}) == sorted(linkedin.TOOLS)
+    page = await _offered({"organization_id": "121344032"})
+    assert page == sorted(linkedin.TOOLS + linkedin.PAGE_TOOLS)
+
+
 async def test_the_server_offers_the_three_tools() -> None:
     params = StdioServerParameters(
         command=sys.executable, args=[str(SERVER)], env={"PATH": os.environ["PATH"]}

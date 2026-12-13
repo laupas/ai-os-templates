@@ -1,4 +1,4 @@
-# linkedin: posting on LinkedIn as yourself
+# linkedin: posting on LinkedIn as yourself or as a company page
 
 A code connector that posts on the signed-in member's own LinkedIn profile, through
 LinkedIn's self-serve
@@ -12,8 +12,8 @@ turn hands the server only that user's access token (`AIOS_ACCESS_TOKEN`, scopes
 
 | file | what |
 |---|---|
-| `connector.yaml` | the manifest: approvals for every post and deletion, the default visibility |
-| `server.py` | the MCP server: 3 tools |
+| `connector.yaml` | the manifest: approvals for every post, deletion and comment; default visibility, page, API version |
+| `server.py` | the MCP server: 3 tools, 6 as a page |
 | `tests/` | its tests, against a fake LinkedIn API |
 
 ## Tools
@@ -30,11 +30,28 @@ API terms do not allow automated posting. An image address must resolve to publi
 internet addresses only, so a link cannot reach into the installation's own network;
 redirects are checked the same way. The token goes only to LinkedIn's own hosts.
 
+## As a company page
+
+With the setting `organization_id` (the page's number, its URN or its link) every
+post goes out as that page, through the Community Management API's versioned
+`/rest` calls (`LinkedIn-Version` from the setting `api_version`, 202611 by default;
+LinkedIn keeps a version about a year). The connector then needs a LinkedIn app with
+that product (on an app without other products, as LinkedIn asks) and the scopes
+`w_organization_social r_organization_social`; who signs in must be an administrator
+or content admin of the page. The Store offers it as the connector **LinkedIn page**.
+
+As a page it also has `list_posts` (the page's posts, newest change first),
+`list_comments` (on one post) and `create_comment` (as the page, or as a reply with
+`reply_to`), approved like a post. A page posts publicly only. Its text goes out in
+LinkedIn's "little text format": reserved characters are escaped, `#word` stays a
+hashtag. A link card shows only the title, description and picture given (LinkedIn
+does not read the linked page); `image_url` together with `link_url` becomes the
+card's picture.
+
 ## What LinkedIn does not allow
 
-Self-serve apps write, they do not read: no feed, no list of your own posts, no
-messages, no profiles of others, no comments or reactions. Posting as a company page
-needs the Community Management API, which LinkedIn grants after a review. Access
+As a member, self-serve apps write, they do not read: no feed, no list of your own posts, no
+messages, no profiles of others, no comments or reactions. Access
 tokens last 60 days and come without a refresh token; after that, the agent offers a
 sign-in link and the user signs in again. LinkedIn allows 150 calls per member and
 day.

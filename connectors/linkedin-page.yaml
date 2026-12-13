@@ -1,0 +1,70 @@
+description: Posts as a LinkedIn company page, and reads the page's posts and comments, with the signed-in admin's account; every post and comment is approved first
+config:
+  code: linkedin
+  oauth:
+    authorization_endpoint: https://www.linkedin.com/oauth/v2/authorization
+    token_endpoint: https://www.linkedin.com/oauth/v2/accessToken
+    client_id: ${LINKEDIN_PAGE_CLIENT_ID}
+    client_secret: ${LINKEDIN_PAGE_CLIENT_SECRET}
+    auth_method: client_secret_post
+    pkce: false
+    scopes:
+    - w_organization_social
+    - r_organization_social
+enabled: true
+sign_in: per_user
+shared_fallback: false
+store:
+  title: LinkedIn page
+  category: Social media
+  version: "1.1.0"
+  author: ai-os templates
+  license: MIT
+  homepage: https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api
+  tags:
+  - linkedin
+  - social-media
+  - posting
+  - company-page
+  - oauth
+  - code-connector
+  notes: |
+    The **LinkedIn** code connector, set to post **as a company page** instead of
+    on the member's own profile. It publishes text posts, posts that share a link
+    (with an image as its picture) and image posts as the page, deletes them, lists
+    the page's posts and their comments, and comments or replies as the page. Every
+    post, deletion and comment is approved by a human first.
+
+    LinkedIn grants this only through its **Community Management API**, which it
+    reviews:
+
+    1. On [LinkedIn Developers](https://www.linkedin.com/developers/apps), **Create
+       app** for the page. LinkedIn wants this product on an app **without other
+       products**, so do not reuse an app that has *Share on LinkedIn* or *Sign In
+       with LinkedIn*.
+    2. **Products**: request the **Community Management API** (Development tier
+       first; the Standard tier needs a screencast of the use case). The page must
+       be verified.
+    3. **Auth**: add `https://<your ai-os address>/api/oauth/callback` as a
+       redirect URL, and copy the client id and secret below. Check that *OAuth 2.0
+       scopes* lists `w_organization_social` and `r_organization_social`; if
+       LinkedIn names them differently, change the connector's scopes to match.
+    4. After installing, set **Post as page** in the connector's settings to the
+       page's number (as in `linkedin.com/company/<number>/admin`).
+    5. Whoever signs in must be an administrator or content admin of the page.
+
+    Needs ai-os 2.22.0 or later. Its sign-ins last 60 days, then the agent offers a
+    sign-in link again. Installing it copies `code/linkedin/` into your
+    configuration repository (shared with the LinkedIn connector). Who may use it
+    is set on the connector's access list.
+  variables:
+  - variable: LINKEDIN_PAGE_CLIENT_ID
+    label: LinkedIn page app client id
+    hint: 'LinkedIn Developers, the app with the Community Management API, Auth: Client ID.'
+    secret: false
+    required: true
+  - variable: LINKEDIN_PAGE_CLIENT_SECRET
+    label: LinkedIn page app client secret
+    hint: 'The same app, Auth: Primary Client Secret.'
+    secret: true
+    required: true
