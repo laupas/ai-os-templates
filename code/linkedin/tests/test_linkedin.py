@@ -40,6 +40,7 @@ class FakeLinkedIn:
         self.requests.append(
             {
                 "key": key,
+                "raw_path": request.raw_path,
                 "query": dict(request.query),
                 "body": json.loads(raw) if raw and is_json else raw,
                 "headers": dict(request.headers),
@@ -209,10 +210,10 @@ async def test_a_post_is_checked_before_anything_is_called(api) -> None:
 async def test_a_post_is_deleted_by_urn_or_link(api) -> None:
     await _tools(api).delete_post("https://www.linkedin.com/feed/update/urn:li:share:7001/")
     await _tools(api).delete_post("urn:li:ugcPost:42")
-    paths = [r["key"] for r in api.requests]
-    assert paths == [
-        "DELETE /v2/ugcPosts/urn:li:share:7001",
-        "DELETE /v2/ugcPosts/urn:li:ugcPost:42",
+    paths = [(r["key"].split()[0], r["raw_path"]) for r in api.requests]
+    assert paths == [  # encoded on the wire: Rest.li refuses a bare URN in a path
+        ("DELETE", "/v2/ugcPosts/urn%3Ali%3Ashare%3A7001"),
+        ("DELETE", "/v2/ugcPosts/urn%3Ali%3AugcPost%3A42"),
     ]
     with pytest.raises(linkedin.LinkedInError, match="say which post"):
         await _tools(api).delete_post("the last one")

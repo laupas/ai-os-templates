@@ -23,6 +23,7 @@ from urllib.parse import quote, urljoin, urlsplit
 import aiohttp
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from yarl import URL
 
 DEFAULTS = {"default_visibility": "PUBLIC"}
 SETTINGS = DEFAULTS | json.loads(os.environ.get("AIOS_CONNECTOR_SETTINGS") or "{}")
@@ -53,7 +54,9 @@ class LinkedIn:
     async def call(
         self, method: str, path: str, body: Any = None, params: dict[str, str] | None = None
     ) -> tuple[dict[str, Any], dict[str, str]]:
-        """One call: LinkedIn's answer and its headers."""
+        """One call: LinkedIn's answer and its headers. `path` is sent as written:
+        an encoded URN in it (`urn%3Ali%3Ashare%3A1`) must stay encoded, or Rest.li
+        answers "Syntax exception in path variables"."""
         if not self._token:
             raise LinkedInError("not signed in to LinkedIn: sign in on the Connectors page")
         headers = {
@@ -63,7 +66,11 @@ class LinkedIn:
         async with (
             aiohttp.ClientSession(timeout=TIMEOUT) as session,
             session.request(
-                method, self._base + path, json=body, params=params, headers=headers
+                method,
+                URL(self._base + path, encoded=True),
+                json=body,
+                params=params,
+                headers=headers,
             ) as response,
         ):
             raw = await response.read()

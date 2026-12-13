@@ -19,7 +19,7 @@ shared_fallback: false
 store:
   title: LinkedIn
   category: Social media
-  version: "1.0.1"
+  version: "1.0.2"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/share-on-linkedin
