@@ -1,0 +1,242 @@
+"""The connector's own tests, against a fake LinkedIn API. Run them with ai-os's
+Python, in the ai-os clone: `uv run pytest <config>/code/linkedin/tests`."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import aiohttp
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+SERVER = Path(__file__).parents[1] / "server.py"
+sys.path.insert(0, str(SERVER.parent))
+os.environ["LINKEDIN_ALLOW_PRIVATE_IMAGES"] = "1"  # the fake image host is local
+
+import server as linkedin  # noqa: E402
+
+ME = {"sub": "782bbtaQ", "name": "Ada Lovelace", "email": "ada@example.com"}
+PNG = b"\x89PNG\r\n\x1a\nfake"
+
+
+class FakeLinkedIn:
+    """Records each request and answers from `answers`, keyed by method and path."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict] = []
+        self.answers: dict[str, tuple] = {}
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", self._handle)
+        self.server = TestServer(app)
+
+    async def _handle(self, request: web.Request) -> web.StreamResponse:
+        raw = await request.read()
+        key = f"{request.method} {request.rel_url.path}"
+        is_json = request.content_type == "application/json"
+        self.requests.append(
+            {
+                "key": key,
+                "query": dict(request.query),
+                "body": json.loads(raw) if raw and is_json else raw,
+                "headers": dict(request.headers),
+            }
+        )
+        status, answer, *rest = self.answers.get(key, (200, {}))
+        headers = rest[0] if rest else None
+        if isinstance(answer, bytes):
+            return web.Response(body=answer, status=status, headers=headers)
+        return web.json_response(answer, status=status, headers=headers)
+
+    @property
+    def base(self) -> str:
+        return str(self.server.make_url("")).rstrip("/")
+
+
+@pytest.fixture
+async def api():  # type: ignore[no-untyped-def]
+    fake = FakeLinkedIn()
+    await fake.server.start_server()
+    fake.answers["GET /v2/userinfo"] = (200, ME)
+    fake.answers["POST /v2/ugcPosts"] = (201, {}, {"X-RestLi-Id": "urn:li:share:7001"})
+    yield fake
+    await fake.server.close()
+
+
+def _tools(fake: FakeLinkedIn, token: str | None = "tok") -> linkedin.Tools:
+    return linkedin.Tools(linkedin.LinkedIn(token, fake.base))
+
+
+def _post(fake: FakeLinkedIn) -> dict:
+    return next(r for r in fake.requests if r["key"] == "POST /v2/ugcPosts")["body"]
+
+
+async def test_without_a_sign_in_nothing_is_called(api) -> None:
+    with pytest.raises(linkedin.LinkedInError, match="not signed in"):
+        await _tools(api, token=None).create_post("Hello")
+    assert api.requests == []
+
+
+async def test_whoami_gives_the_member_and_their_urn(api) -> None:
+    me = json.loads(await _tools(api).whoami())
+    assert me["name"] == "Ada Lovelace" and me["person_urn"] == "urn:li:person:782bbtaQ"
+    assert api.requests[0]["headers"]["Authorization"] == "Bearer tok"
+    assert api.requests[0]["headers"]["X-Restli-Protocol-Version"] == "2.0.0"
+
+
+async def test_a_text_post_is_published_as_the_member(api) -> None:
+    answer = json.loads(await _tools(api).create_post("Hello LinkedIn"))
+    assert answer == {
+        "post_urn": "urn:li:share:7001",
+        "url": "https://www.linkedin.com/feed/update/urn:li:share:7001/",
+        "visibility": "PUBLIC",
+        "kind": "none",
+    }
+    assert _post(api) == {
+        "author": "urn:li:person:782bbtaQ",
+        "lifecycleState": "PUBLISHED",
+        "specificContent": {
+            "com.linkedin.ugc.ShareContent": {
+                "shareCommentary": {"text": "Hello LinkedIn"},
+                "shareMediaCategory": "NONE",
+            }
+        },
+        "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"},
+    }
+
+
+async def test_a_post_for_connections_only(api) -> None:
+    await _tools(api).create_post("Just for you", visibility="CONNECTIONS")
+    assert _post(api)["visibility"] == {"com.linkedin.ugc.MemberNetworkVisibility": "CONNECTIONS"}
+
+
+async def test_the_default_visibility_comes_from_the_settings(api, monkeypatch) -> None:
+    monkeypatch.setitem(linkedin.SETTINGS, "default_visibility", "CONNECTIONS")
+    answer = json.loads(await _tools(api).create_post("Quiet"))
+    assert answer["visibility"] == "CONNECTIONS"
+
+
+async def test_a_link_is_shared_as_an_article(api) -> None:
+    await _tools(api).create_post(
+        "Worth reading", link_url="https://example.com/a", link_title="A", link_description="B"
+    )
+    content = _post(api)["specificContent"]["com.linkedin.ugc.ShareContent"]
+    assert content["shareMediaCategory"] == "ARTICLE"
+    assert content["media"] == [
+        {
+            "status": "READY",
+            "originalUrl": "https://example.com/a",
+            "title": {"text": "A"},
+            "description": {"text": "B"},
+        }
+    ]
+
+
+async def test_an_image_is_registered_uploaded_and_posted(api, monkeypatch) -> None:
+    upload = f"{api.base}/upload/abc"
+    api.answers["GET /img.png"] = (200, PNG, {"Content-Type": "image/png"})
+    api.answers["POST /v2/assets"] = (
+        200,
+        {
+            "value": {
+                "asset": "urn:li:digitalmediaAsset:C1",
+                "uploadMechanism": {
+                    "com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest": {
+                        "uploadUrl": upload,
+                        "headers": {},
+                    }
+                },
+            }
+        },
+    )
+
+    async def fetch(url: str) -> tuple[bytes, str]:
+        assert url == "https://images.example.com/img.png"
+        return await _fetch_local(api.base + "/img.png")
+
+    monkeypatch.setattr(linkedin, "_fetch_image", fetch)
+    await _tools(api).create_post("A picture", image_url="https://images.example.com/img.png")
+    register = next(r for r in api.requests if r["key"] == "POST /v2/assets")
+    assert register["query"] == {"action": "registerUpload"}
+    assert register["body"]["registerUploadRequest"]["owner"] == "urn:li:person:782bbtaQ"
+    put = next(r for r in api.requests if r["key"] == "PUT /upload/abc")
+    assert put["body"] == PNG and put["headers"]["Content-Type"] == "image/png"
+    content = _post(api)["specificContent"]["com.linkedin.ugc.ShareContent"]
+    assert content["shareMediaCategory"] == "IMAGE"
+    assert content["media"] == [{"status": "READY", "media": "urn:li:digitalmediaAsset:C1"}]
+
+
+async def _fetch_local(url: str) -> tuple[bytes, str]:
+    """The image from the fake: `_fetch_image` takes only https, the fake serves http."""
+    async with aiohttp.ClientSession() as session, session.get(url) as response:
+        return await response.read(), response.headers["Content-Type"]
+
+
+async def test_an_upload_address_outside_linkedin_is_refused(api) -> None:
+    with pytest.raises(linkedin.LinkedInError, match="outside LinkedIn"):
+        await linkedin.LinkedIn("tok", api.base).upload("https://evil.example/x", b"", "image/png")
+    assert linkedin._linkedin_host("https://www.linkedin.com/dms/up", api.base)
+    assert not linkedin._linkedin_host("https://linkedin.com.evil.example/", api.base)
+    assert not linkedin._linkedin_host("http://www.linkedin.com/", api.base)
+
+
+async def test_images_only_from_public_https_addresses() -> None:
+    with pytest.raises(linkedin.LinkedInError, match="https"):
+        await linkedin._fetch_image("http://example.com/a.png")
+    with pytest.raises(linkedin.LinkedInError, match="https"):
+        await linkedin._fetch_image("file:///etc/passwd")
+    assert not linkedin._public_address("127.0.0.1")
+    assert not linkedin._public_address("10.0.0.1")
+    assert not linkedin._public_address("169.254.169.254")
+
+
+async def test_a_post_is_checked_before_anything_is_called(api) -> None:
+    tools = _tools(api)
+    with pytest.raises(linkedin.LinkedInError, match="needs text"):
+        await tools.create_post("  ")
+    with pytest.raises(linkedin.LinkedInError, match="3000"):
+        await tools.create_post("x" * 3001)
+    with pytest.raises(linkedin.LinkedInError, match="not both"):
+        await tools.create_post("x", link_url="https://a.example", image_url="https://b.example")
+    with pytest.raises(linkedin.LinkedInError, match="PUBLIC or CONNECTIONS"):
+        await tools.create_post("x", visibility="EVERYONE")  # type: ignore[arg-type]
+    assert api.requests == []
+
+
+async def test_a_post_is_deleted_by_urn_or_link(api) -> None:
+    await _tools(api).delete_post("https://www.linkedin.com/feed/update/urn:li:share:7001/")
+    await _tools(api).delete_post("urn:li:ugcPost:42")
+    paths = [r["key"] for r in api.requests]
+    assert paths == [
+        "DELETE /v2/ugcPosts/urn:li:share:7001",
+        "DELETE /v2/ugcPosts/urn:li:ugcPost:42",
+    ]
+    with pytest.raises(linkedin.LinkedInError, match="say which post"):
+        await _tools(api).delete_post("the last one")
+
+
+async def test_an_expired_sign_in_says_to_sign_in_again(api) -> None:
+    api.answers["GET /v2/userinfo"] = (401, {"message": "Expired"})
+    with pytest.raises(linkedin.LinkedInError, match="sign in again"):
+        await _tools(api).whoami()
+
+
+async def test_linkedin_errors_are_passed_on(api) -> None:
+    api.answers["POST /v2/ugcPosts"] = (422, {"message": "Content is a duplicate"})
+    with pytest.raises(linkedin.LinkedInError, match="422: Content is a duplicate"):
+        await _tools(api).create_post("Again")
+
+
+async def test_the_server_offers_the_three_tools() -> None:
+    params = StdioServerParameters(
+        command=sys.executable, args=[str(SERVER)], env={"PATH": os.environ["PATH"]}
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        await session.initialize()
+        tools = sorted(t.name for t in (await session.list_tools()).tools)
+        result = await session.call_tool("create_post", {"text": "Hi"})
+    assert tools == sorted(linkedin.TOOLS)
+    assert result.is_error and "not signed in" in result.content[0].text

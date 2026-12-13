@@ -1,0 +1,27 @@
+# LinkedIn, in the account of whoever the turn is for. ai-os signs each user in with
+# the connector's `oauth:` client and hands the server that user's access token as
+# AIOS_ACCESS_TOKEN; the server keeps nothing. LinkedIn's self-serve products let it
+# post as the member, not read the feed, messages or profiles.
+description: >-
+  Posts on the signed-in member's own LinkedIn profile: text, a shared link or an
+  image, public or for connections only; deletes such a post again. LinkedIn's
+  "Share on LinkedIn", with each user's own account.
+
+# Everything that goes out on LinkedIn is approved by a human.
+approval:
+  always:
+  - create_post
+  - delete_post
+
+settings:
+  type: object
+  properties:
+    default_visibility:
+      type: string
+      title: Visibility unless asked otherwise
+      enum: [PUBLIC, CONNECTIONS]
+      default: PUBLIC
+      x-locked: true
+      description: >-
+        Who sees a post when the agent does not say: PUBLIC (anyone) or CONNECTIONS
+        (first-degree connections only).

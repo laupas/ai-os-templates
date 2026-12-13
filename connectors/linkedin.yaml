@@ -1,0 +1,73 @@
+description: Posts on each user's own LinkedIn profile (text, a link or an image, public or for connections), with their own LinkedIn account; every post is approved first
+config:
+  code: linkedin
+  oauth:
+    authorization_endpoint: https://www.linkedin.com/oauth/v2/authorization
+    token_endpoint: https://www.linkedin.com/oauth/v2/accessToken
+    client_id: ${LINKEDIN_CLIENT_ID}
+    client_secret: ${LINKEDIN_CLIENT_SECRET}
+    auth_method: client_secret_post
+    scopes:
+    - openid
+    - profile
+    - email
+    - w_member_social
+enabled: true
+sign_in: per_user
+shared_fallback: false
+store:
+  title: LinkedIn
+  category: Social media
+  version: "1.0.0"
+  author: ai-os templates
+  license: MIT
+  homepage: https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/share-on-linkedin
+  tags:
+  - linkedin
+  - social-media
+  - posting
+  - oauth
+  - code-connector
+  notes: |
+    A **code connector**: a small Python server that ai-os runs itself and that calls
+    LinkedIn's API with the signed-in member's own token. Every user signs in with
+    their own LinkedIn account on the Connectors page, and posts appear on **their
+    own profile**, as them. Every post and every deletion is approved by a human
+    first: LinkedIn's API terms do not allow posting without one.
+
+    It publishes text posts, posts that share a link, and posts with one image (from
+    a public https address), public or for first-degree connections only, and
+    deletes such a post again. LinkedIn gives these apps no way to read: not the
+    feed, not your own posts, not messages, not other people's profiles. Posting as
+    a **company page** needs LinkedIn's Community Management API, which LinkedIn
+    grants only after a review; this connector does not do it.
+
+    LinkedIn's sign-ins last **60 days** and cannot be renewed by self-serve apps:
+    after that, the agent offers a sign-in link and the user signs in again.
+
+    Installing it copies `code/linkedin/` into your configuration repository. Read
+    the code first: it runs inside your installation. Set up a LinkedIn app once:
+
+    1. On [LinkedIn Developers](https://www.linkedin.com/developers/apps), **Create
+       app**. LinkedIn asks for a company page the app belongs to; any page you
+       administer will do, and its admin confirms the link once.
+    2. **Products**: request **Share on LinkedIn** and **Sign In with LinkedIn using
+       OpenID Connect**. Both are self-serve and granted at once.
+    3. **Auth, OAuth 2.0 settings, Authorized redirect URLs**: add
+       `https://<your ai-os address>/api/oauth/callback`
+       (on your own machine: `http://localhost:8080/api/oauth/callback`).
+    4. **Auth, Application credentials**: copy the client id and the primary client
+       secret, and paste them below.
+
+    Who may use it at all is set on the connector's access list.
+  variables:
+  - variable: LINKEDIN_CLIENT_ID
+    label: LinkedIn client id
+    hint: 'LinkedIn Developers, your app, Auth: Client ID.'
+    secret: false
+    required: true
+  - variable: LINKEDIN_CLIENT_SECRET
+    label: LinkedIn client secret
+    hint: 'LinkedIn Developers, your app, Auth: Primary Client Secret.'
+    secret: true
+    required: true
