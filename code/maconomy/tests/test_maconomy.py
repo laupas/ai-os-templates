@@ -533,7 +533,7 @@ async def test_a_live_session_is_renewed_without_asking_microsoft(fake) -> None:
     held = json.dumps({"session": "session-1", "entra": "rt-1"})
     renewed = await maconomy.sign_in("refresh", {"refresh_token": held}, fake.settings(), "s3cret")
     assert json.loads(renewed["refresh_token"]) == {"session": "session-2", "entra": "rt-1"}
-    assert not fake.sent("POST token")
+    assert not fake.sent("POST token") and "note" not in renewed
 
 
 async def test_a_session_maconomy_ended_is_opened_again_with_a_fresh_id_token(fake) -> None:
@@ -543,6 +543,8 @@ async def test_a_session_maconomy_ended_is_opened_again_with_a_fresh_id_token(fa
     assert renewed["access_token"] == "session-b"
     assert json.loads(renewed["refresh_token"]) == {"session": "session-b", "entra": "rt-2"}
     assert fake.sent("GET /api/auth/inst/login")[-1]["auth"] == "Bearer id-token-for-rt"
+    assert "opened a new one with Microsoft" in renewed["note"]
+    assert "Domain login failed" in renewed["note"] and "rt-" not in renewed["note"]
 
 
 async def test_an_expired_microsoft_sign_in_says_why_and_never_shows_a_token(fake) -> None:

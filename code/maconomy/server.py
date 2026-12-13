@@ -833,13 +833,15 @@ async def sign_in(
         held = _held(asked["refresh_token"])
         try:
             token = await maconomy.login(f"X-Reconnect {held['session']}")
-        except MaconomyError:
+        except MaconomyError as ended:
             if not (held["entra"] and secret):
                 raise
             # Maconomy ended the session: a fresh ID token opens a new one.
             tokens, renewed = await (await Entra.of(maconomy, secret)).renew(held["entra"])
             token = await bearer_login(maconomy, tokens)
             held["entra"] = renewed or held["entra"]
+            note = f"Maconomy had ended the session ({ended}); opened a new one with Microsoft"
+            return {**_signed(token, held["entra"], lifetime), "note": note}
         return _signed(token, held["entra"], lifetime)
     raise MaconomyError(f"unknown sign-in step {step}")
 
