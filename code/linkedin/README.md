@@ -20,9 +20,12 @@ turn hands the server only that user's access token (`AIOS_ACCESS_TOKEN`, scopes
 
 - `whoami`: name, email and person URN of the signed-in member.
 - `create_post`: text (at most 3000 characters), optionally a link shared as a card
-  (`link_url`, `link_title`, `link_description`) or one image (`image_url`, a public
-  https JPEG, PNG or GIF up to 8 MB, which the server loads and uploads to LinkedIn),
-  `PUBLIC` or `CONNECTIONS`. Gives the post's URN and link.
+  (`link_url`, `link_title`, `link_description`) or pictures: `image_url` and, for a
+  gallery of up to 20, `more_images`. Each is a JPEG, PNG or GIF up to 8 MB, either a
+  public https address (the server loads it) or a picture from the conversation by
+  its reference `aios:image/<id>`, which ai-os 2.28.0 and later replace with the file
+  (a `data:` URL) before the call reaches the server. `PUBLIC` or `CONNECTIONS`.
+  Gives the post's URN and link.
 - `delete_post`: one of the member's posts, by URN or link.
 
 Both writing tools are approved by a human every time (`approval.always`): LinkedIn's

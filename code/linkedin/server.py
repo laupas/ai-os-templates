@@ -14,8 +14,14 @@ messages, no profiles. As a page, it also reads the page's own posts and their
 comments, and comments as the page. Page calls go to LinkedIn's versioned `/rest`
 API with the `LinkedIn-Version` of the setting `api_version`; a version lives about a
 year.
+
+Pictures come from a public https address or from the conversation: ai-os (2.28.0
+and later) puts a picture the agent names as `aios:image/<id>` into the call as a
+`data:` URL before it reaches this server.
 """
 
+import base64
+import binascii
 import ipaddress
 import json
 import os
@@ -41,6 +47,8 @@ MAX_TEXT = 3000
 """The most characters LinkedIn takes for a post's text."""
 MAX_IMAGE = 8 * 1024 * 1024
 IMAGE_TYPES = ("image/jpeg", "image/png", "image/gif")
+MAX_IMAGES = 20
+"""The most pictures LinkedIn takes in one post."""
 REDIRECTS = 3
 POST_URN = re.compile(r"urn:li:(share|ugcPost|activity):\d+")
 COMMENT_URN = re.compile(r"urn:li:comment:\((?:urn:li:[A-Za-z]+:\d+),\d+\)")
@@ -160,6 +168,42 @@ def _public_address(host: str) -> bool:
     return bool(infos)
 
 
+async def _load_image(value: str) -> tuple[bytes, str]:
+    """An image from a `data:` URL (a file of the conversation, put in by ai-os) or
+    from a public https address: its bytes and type."""
+    value = (value or "").strip()
+    if value.startswith("aios:"):
+        raise LinkedInError(
+            "this ai-os does not put the conversation's files into connector calls yet "
+            "(it needs 2.28.0 or later); give a public https address instead"
+        )
+    if value.startswith("data:"):
+        return _data_image(value)
+    return await _fetch_image(value)
+
+
+def _data_image(url: str) -> tuple[bytes, str]:
+    head, _, payload = url.partition(",")
+    params = head[len("data:") :].split(";")
+    kind = params[0].strip().lower()
+    if kind not in IMAGE_TYPES:
+        raise LinkedInError(
+            f"LinkedIn shows JPEG, PNG or GIF pictures, not {kind or '?'}: a document "
+            "(HTML, Markdown) cannot be posted as a picture"
+        )
+    if "base64" not in params:
+        raise LinkedInError("the picture is not base64 encoded")
+    if len(payload) > MAX_IMAGE * 4 // 3 + 4:
+        raise LinkedInError("the image is larger than 8 MB")
+    try:
+        data = base64.b64decode(payload, validate=True)
+    except binascii.Error:
+        raise LinkedInError("the picture's data is not valid base64") from None
+    if len(data) > MAX_IMAGE:
+        raise LinkedInError("the image is larger than 8 MB")
+    return data, kind
+
+
 async def _fetch_image(url: str) -> tuple[bytes, str]:
     """An image from a public https address: its bytes and type."""
     for _ in range(REDIRECTS + 1):
@@ -268,6 +312,7 @@ class Tools:
         image_url: str | None = None,
         image_title: str | None = None,
         image_description: str | None = None,
+        more_images: list[str] | None = None,
     ) -> str:
         """Publishes a post on LinkedIn: on the signed-in member's own profile, as them,
         or, when this connector posts as a page (see whoami), as that company page.
@@ -277,10 +322,14 @@ class Tools:
         connections only; members only, a page always posts publicly); left out, the
         connector's default. With `link_url` it shares an article or page as a link card
         (`link_title`, `link_description` optional; a page's card shows only what is
-        given, LinkedIn does not read the page). With `image_url` (a public https JPEG,
-        PNG or GIF, at most 8 MB) it posts that image; `image_description` is its alt
-        text. A member's post carries a link or an image, not both; a page's post with
-        both shows the image as the link card's picture. Approved before it goes out.
+        given, LinkedIn does not read the page). With `image_url` it posts a picture
+        (JPEG, PNG or GIF, at most 8 MB): a public https address, or a picture from this
+        conversation by its reference, `aios:image/<id>`, as it is (ai-os puts the file
+        in); `image_description` is its alt text. `more_images` (same kinds of values)
+        adds pictures for a gallery of up to 20, after `image_url`. A document
+        (`aios:artifact/...`) cannot be posted as a picture. A member's post carries a
+        link or pictures, not both; a page's post with both shows one picture as the
+        link card's picture. Approved before it goes out.
         """
         self._check()
         text = (text or "").strip()
@@ -290,27 +339,39 @@ class Tools:
             raise LinkedInError(f"LinkedIn takes at most {MAX_TEXT} characters, not {len(text)}")
         if link_url and urlsplit(link_url).scheme not in ("http", "https"):
             raise LinkedInError("a link starts with https:// or http://")
+        sources = [i for i in [image_url, *(more_images or [])] if i and i.strip()]
+        if len(sources) > MAX_IMAGES:
+            raise LinkedInError(f"a post takes at most {MAX_IMAGES} pictures")
+        if link_url and len(sources) > 1:
+            raise LinkedInError("a link card takes one picture, not a gallery")
         if self._org:
             if visibility == "CONNECTIONS":
                 raise LinkedInError("a page posts publicly: leave visibility out or say PUBLIC")
+            images = [await _load_image(i) for i in sources]
             return await self._page_post(
-                text, link_url, link_title, link_description, image_url, image_description
+                text, link_url, link_title, link_description, images, image_description
             )
-        if link_url and image_url:
+        if link_url and sources:
             raise LinkedInError("a post carries a link or an image, not both")
         shown = visibility or SETTINGS["default_visibility"]
         if shown not in ("PUBLIC", "CONNECTIONS"):
             raise LinkedInError("visibility is PUBLIC or CONNECTIONS")
+        images = [await _load_image(i) for i in sources]
         person = await self._me()
         content: dict[str, Any] = {"shareCommentary": {"text": text}, "shareMediaCategory": "NONE"}
         if link_url:
             content["shareMediaCategory"] = "ARTICLE"
             content["media"] = [_media({"originalUrl": link_url}, link_title, link_description)]
-        if image_url:
-            data, kind = await _fetch_image(image_url)
-            asset = await self._upload(person, data, kind)
+        if images:
             content["shareMediaCategory"] = "IMAGE"
-            content["media"] = [_media({"media": asset}, image_title, image_description)]
+            content["media"] = [
+                _media(
+                    {"media": await self._upload(person, data, kind)},
+                    image_title if n == 0 else None,
+                    image_description if n == 0 else None,
+                )
+                for n, (data, kind) in enumerate(images)
+            ]
         body = {
             "author": person,
             "lifecycleState": "PUBLISHED",
@@ -327,6 +388,7 @@ class Tools:
                 "url": _post_link(urn),
                 "visibility": shown,
                 "kind": content["shareMediaCategory"].lower(),
+                "pictures": len(images),
             }
         )
 
@@ -432,14 +494,11 @@ class Tools:
         link_url: str | None,
         link_title: str | None,
         link_description: str | None,
-        image_url: str | None,
+        images: list[tuple[bytes, str]],
         image_description: str | None,
     ) -> str:
         assert self._org
-        image = None
-        if image_url:
-            data, kind = await _fetch_image(image_url)
-            image = await self._page_image(data, kind)
+        uploaded = [await self._page_image(data, kind) for data, kind in images]
         body: dict[str, Any] = {
             "author": self._org,
             "commentary": _little(text),
@@ -457,16 +516,20 @@ class Tools:
             article: dict[str, Any] = {"source": link_url, "title": link_title or link_url}
             if link_description:
                 article["description"] = link_description
-            if image:
-                article["thumbnail"] = image
+            if uploaded:
+                article["thumbnail"] = uploaded[0]
             body["content"] = {"article": article}
             kind_of = "article"
-        elif image:
-            media: dict[str, Any] = {"id": image}
-            if image_description:
-                media["altText"] = image_description[:4086]
-            body["content"] = {"media": media}
+        elif len(uploaded) == 1:
+            body["content"] = {"media": _alt({"id": uploaded[0]}, image_description)}
             kind_of = "image"
+        elif uploaded:
+            pictures = [
+                _alt({"id": image}, image_description if n == 0 else None)
+                for n, image in enumerate(uploaded)
+            ]
+            body["content"] = {"multiImage": {"images": pictures}}
+            kind_of = "images"
         answer, headers = await self._api.call("POST", "/rest/posts", body)
         urn = _header(headers, "X-RestLi-Id") or answer.get("id")
         if not urn:
@@ -478,6 +541,7 @@ class Tools:
                 "posted_as": self._org,
                 "visibility": "PUBLIC",
                 "kind": kind_of,
+                "pictures": len(uploaded),
             }
         )
 
@@ -561,6 +625,12 @@ def _when(millis: Any) -> str | None:
     if not isinstance(millis, int | float):
         return None
     return datetime.fromtimestamp(millis / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _alt(media: dict[str, Any], description: str | None) -> dict[str, Any]:
+    if description:
+        media["altText"] = description[:4086]
+    return media
 
 
 def _media(item: dict[str, Any], title: str | None, description: str | None) -> dict[str, Any]:

@@ -17,7 +17,7 @@ shared_fallback: false
 store:
   title: LinkedIn page
   category: Social media
-  version: "1.1.0"
+  version: "1.2.0"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api
@@ -53,7 +53,8 @@ store:
        page's number (as in `linkedin.com/company/<number>/admin`).
     5. Whoever signs in must be an administrator or content admin of the page.
 
-    Needs ai-os 2.22.0 or later. Its sign-ins last 60 days, then the agent offers a
+    Needs ai-os 2.22.0 or later; pictures sent in the chat can be posted from
+    2.28.0 on. Its sign-ins last 60 days, then the agent offers a
     sign-in link again. Installing it copies `code/linkedin/` into your
     configuration repository (shared with the LinkedIn connector). Who may use it
     is set on the connector's access list.

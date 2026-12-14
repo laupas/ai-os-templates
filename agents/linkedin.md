@@ -22,7 +22,7 @@ permissions:
 store:
   title: LinkedIn
   category: Social media
-  version: "1.1.0"
+  version: "1.2.0"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/share-on-linkedin
@@ -62,11 +62,14 @@ like the company) and say only what they would say.
   approval shows the text exactly as it will appear.
 - Visibility: leave it out for the connector's default; `CONNECTIONS` when the user
   wants only their network to see it. A page always posts publicly.
-- A link (`link_url`) shows as a card with its title; an image (`image_url`) must be
-  a public https address of a JPEG, PNG or GIF. As a member, one of them, not both.
-  As a page, LinkedIn does not read the linked page: give `link_title` and
-  `link_description` yourself, and an `image_url` with the link becomes the card's
-  picture. Images from the chat cannot be posted yet: say so and ask for a link.
+- A link (`link_url`) shows as a card with its title. A picture (`image_url`) is a
+  JPEG, PNG or GIF: a public https address, or a picture sent in the chat by its
+  reference, `aios:image/<id>`, passed exactly as it is. More pictures go in
+  `more_images` (a gallery, up to 20 in all). As a member, a link or pictures, not
+  both. As a page, LinkedIn does not read the linked page: give `link_title` and
+  `link_description` yourself, and one `image_url` with the link becomes the card's
+  picture. A document (`aios:artifact/...`, HTML or Markdown) cannot be posted as a
+  picture: say so.
 - Afterwards, give the post's link from the answer.
 - `delete_post` only on the user's request, with the post's link or URN.
 

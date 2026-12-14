@@ -19,7 +19,7 @@ shared_fallback: false
 store:
   title: LinkedIn
   category: Social media
-  version: "1.1.0"
+  version: "1.2.0"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/share-on-linkedin
@@ -62,6 +62,7 @@ store:
 
     Needs ai-os 2.22.0 or later: LinkedIn fails the sign-in ("Client
     authentication failed") when it carries PKCE, and `pkce: false` turns that off.
+    Pictures sent in the chat can be posted from ai-os 2.28.0 on.
 
     Who may use it at all is set on the connector's access list.
   variables:

@@ -1,6 +1,7 @@
 """The connector's own tests, against a fake LinkedIn API. Run them with ai-os's
 Python, in the ai-os clone: `uv run pytest <config>/code/linkedin/tests`."""
 
+import base64
 import json
 import os
 import sys
@@ -95,6 +96,7 @@ async def test_a_text_post_is_published_as_the_member(api) -> None:
         "url": "https://www.linkedin.com/feed/update/urn:li:share:7001/",
         "visibility": "PUBLIC",
         "kind": "none",
+        "pictures": 0,
     }
     assert _post(api) == {
         "author": "urn:li:person:782bbtaQ",
@@ -323,6 +325,100 @@ async def test_a_page_image_post_carries_alt_text(api, monkeypatch) -> None:
     await _page(api).create_post("Look", image_url="https://x.example/a.png", image_description="A")
     content = _sent(api, "POST /rest/posts")["body"]["content"]
     assert content == {"media": {"id": "urn:li:image:C1", "altText": "A"}}
+
+
+DATA_PNG = "data:image/png;base64," + base64.b64encode(PNG).decode()
+DATA_GIF = "data:image/gif;base64," + base64.b64encode(b"GIF89a").decode()
+
+
+async def test_pictures_from_the_conversation_make_a_member_gallery(api) -> None:
+    uploads = iter(["C1", "C2"])
+
+    def register() -> None:
+        asset = next(uploads)
+        api.answers["POST /v2/assets"] = (
+            200,
+            {
+                "value": {
+                    "asset": f"urn:li:digitalmediaAsset:{asset}",
+                    "uploadMechanism": {
+                        "com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest": {
+                            "uploadUrl": f"{api.base}/upload/{asset}"
+                        }
+                    },
+                }
+            },
+        )
+
+    register()
+    tools = _tools(api)
+    original = tools._upload
+
+    async def upload(person: str, data: bytes, kind: str) -> str:
+        asset = await original(person, data, kind)
+        if asset.endswith("C1"):
+            register()
+        return asset
+
+    tools._upload = upload  # type: ignore[method-assign]
+    answer = json.loads(
+        await tools.create_post(
+            "Two", image_url=DATA_PNG, image_description="first", more_images=[DATA_GIF]
+        )
+    )
+    assert answer["pictures"] == 2
+    assert _sent(api, "PUT /upload/C1")["body"] == PNG
+    put = _sent(api, "PUT /upload/C2")
+    assert put["body"] == b"GIF89a" and put["headers"]["Content-Type"] == "image/gif"
+    content = _post(api)["specificContent"]["com.linkedin.ugc.ShareContent"]
+    assert content["shareMediaCategory"] == "IMAGE"
+    assert [m["media"] for m in content["media"]] == [
+        "urn:li:digitalmediaAsset:C1",
+        "urn:li:digitalmediaAsset:C2",
+    ]
+    assert content["media"][0]["description"] == {"text": "first"}
+
+
+async def test_a_page_gallery_is_a_multi_image_post(api) -> None:
+    api.answers["POST /rest/images"] = (
+        200,
+        {"value": {"uploadUrl": f"{api.base}/upload/i", "image": "urn:li:image:C1"}},
+    )
+    await _page(api).create_post(
+        "Look", image_url=DATA_PNG, image_description="A", more_images=[DATA_PNG]
+    )
+    content = _sent(api, "POST /rest/posts")["body"]["content"]
+    assert content == {
+        "multiImage": {
+            "images": [{"id": "urn:li:image:C1", "altText": "A"}, {"id": "urn:li:image:C1"}]
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    ("value", "words"),
+    [
+        ("data:text/html;charset=utf-8;base64,PGgxPg==", "document"),
+        ("data:image/png;base64,***", "base64"),
+        ("data:image/png,raw", "base64"),
+        ("aios:image/" + "a" * 16, "2.28.0"),
+    ],
+)
+async def test_what_is_no_picture_is_refused_before_posting(api, value: str, words: str) -> None:
+    with pytest.raises(linkedin.LinkedInError, match=words):
+        await _tools(api).create_post("x", image_url=value)
+    assert not api.requests
+
+
+async def test_a_gallery_is_checked_before_posting(api) -> None:
+    tools = _tools(api)
+    with pytest.raises(linkedin.LinkedInError, match="at most 20"):
+        await tools.create_post("x", image_url=DATA_PNG, more_images=[DATA_PNG] * 20)
+    with pytest.raises(linkedin.LinkedInError, match="one picture"):
+        await tools.create_post(
+            "x", link_url="https://a.example", image_url=DATA_PNG, more_images=[DATA_PNG]
+        )
+    assert not api.requests
 
 
 async def test_a_page_deletes_through_the_posts_api(api) -> None:
