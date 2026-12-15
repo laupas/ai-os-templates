@@ -94,4 +94,8 @@ sign_in: per_user
 For read only, `Sites.Read.All` and `Files.Read.All` are enough. These are delegated
 permissions: the `.All` means every site *the user* can open, not the whole tenant.
 
-Needs ai-os with sign-in for code connectors (`AIOS_ACCESS_TOKEN`).
+Needs ai-os with sign-in for code connectors (`AIOS_ACCESS_TOKEN`). With ai-os
+2.35.0 or later it reads the token again before every call
+(`AIOS_ACCESS_TOKEN_FILE`), so a turn that runs longer than the token (a long
+workflow, an approval that waits) keeps working; with an older ai-os such a turn
+fails with "sign in again".

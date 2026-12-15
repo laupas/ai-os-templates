@@ -16,6 +16,7 @@ import os
 import re
 import sys
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -76,9 +77,22 @@ class AzureError(ToolError):
 class Arm:
     """Calls Azure Resource Manager as the signed-in user."""
 
-    def __init__(self, token: str | None, base: str = ARM) -> None:
-        self._token = token
+    def __init__(self, token: str | None, base: str = ARM, token_file: str | None = None) -> None:
+        self._started_with = token
+        self._token_file = token_file
         self._base = base.rstrip("/")
+
+    @property
+    def _token(self) -> str | None:
+        """The sign-in's token as it is now: ai-os rewrites the file with every
+        renewal, so a long turn keeps working. Read before every request; the token
+        the turn started with only where there is no file."""
+        if self._token_file:
+            try:
+                return Path(self._token_file).read_text(encoding="utf-8").strip() or None
+            except OSError:
+                pass
+        return self._started_with
 
     @property
     def token(self) -> str | None:
@@ -876,4 +890,11 @@ def server(azure: Azure) -> MCPServer:
 if __name__ == "__main__":
     if sys.argv[1:2]:
         raise SystemExit(f"unknown command {sys.argv[1]}")
-    server(Azure(Arm(os.environ.get("AIOS_ACCESS_TOKEN")))).run()
+    server(
+        Azure(
+            Arm(
+                os.environ.get("AIOS_ACCESS_TOKEN"),
+                token_file=os.environ.get("AIOS_ACCESS_TOKEN_FILE"),
+            )
+        )
+    ).run()

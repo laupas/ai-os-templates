@@ -21,7 +21,7 @@ shared_fallback: false
 store:
   title: Outlook (mail and calendar)
   category: Microsoft
-  version: "1.0.2"
+  version: "1.0.3"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/graph/outlook-mail-concept-overview

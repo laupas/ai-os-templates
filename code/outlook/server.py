@@ -17,6 +17,7 @@ import json
 import os
 import sys
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -47,10 +48,29 @@ class GraphError(ToolError):
 class Graph:
     """Calls Microsoft Graph as the signed-in user."""
 
-    def __init__(self, token: str | None, base: str = GRAPH, timezone: str = TIMEZONE) -> None:
-        self._token = token
+    def __init__(
+        self,
+        token: str | None,
+        base: str = GRAPH,
+        timezone: str = TIMEZONE,
+        token_file: str | None = None,
+    ) -> None:
+        self._started_with = token
+        self._token_file = token_file
         self._base = base.rstrip("/")
         self.timezone = timezone
+
+    @property
+    def _token(self) -> str | None:
+        """The sign-in's token as it is now: ai-os rewrites the file with every
+        renewal, so a long turn keeps working. Read before every request; the token
+        the turn started with only where there is no file."""
+        if self._token_file:
+            try:
+                return Path(self._token_file).read_text(encoding="utf-8").strip() or None
+            except OSError:
+                pass
+        return self._started_with
 
     async def call(
         self,
@@ -562,4 +582,11 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["preflight"]:
         print(json.dumps(preflight(sys.argv[2], json.loads(sys.argv[3]))))
     else:
-        server(Outlook(Graph(os.environ.get("AIOS_ACCESS_TOKEN")))).run()
+        server(
+            Outlook(
+                Graph(
+                    os.environ.get("AIOS_ACCESS_TOKEN"),
+                    token_file=os.environ.get("AIOS_ACCESS_TOKEN_FILE"),
+                )
+            )
+        ).run()

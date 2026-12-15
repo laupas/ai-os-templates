@@ -531,3 +531,14 @@ async def test_without_a_token_the_server_says_to_sign_in() -> None:
         result = await session.call_tool("list_subscriptions", {})
     assert result.is_error
     assert "not signed in" in result.content[0].text
+
+
+def test_each_call_takes_the_token_ai_os_has_now(tmp_path) -> None:
+    """ai-os rewrites the file with every renewal; a turn outlives its first token."""
+    path = tmp_path / "token"
+    client = azure.Arm("started", token_file=str(path))
+    assert client._token == "started"  # no file yet: what the turn started with
+    path.write_text("renewed")
+    assert client._token == "renewed"
+    path.write_text("renewed again")
+    assert client._token == "renewed again"

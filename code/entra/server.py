@@ -16,6 +16,7 @@ import re
 import secrets
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -78,8 +79,9 @@ class GraphError(ToolError):
 class Graph:
     """Calls Microsoft Graph as the signed-in user."""
 
-    def __init__(self, token: str | None, base: str = GRAPH) -> None:
-        self._token = token
+    def __init__(self, token: str | None, base: str = GRAPH, token_file: str | None = None) -> None:
+        self._started_with = token
+        self._token_file = token_file
         self._base = base.rstrip("/")
 
     async def call(
@@ -128,6 +130,18 @@ class Graph:
             if not link or len(items) >= most:
                 return items[:most], bool(link) or len(items) > most, total
             data = await self.call("GET", self._within(link), None, None, search)
+
+    @property
+    def _token(self) -> str | None:
+        """The sign-in's token as it is now: ai-os rewrites the file with every
+        renewal, so a long turn keeps working. Read before every request; the token
+        the turn started with only where there is no file."""
+        if self._token_file:
+            try:
+                return Path(self._token_file).read_text(encoding="utf-8").strip() or None
+            except OSError:
+                pass
+        return self._started_with
 
     def _within(self, link: str) -> str:
         """A next-page link as a path under the Graph address. The token goes to Graph
@@ -1042,4 +1056,11 @@ def server(entra: Entra) -> MCPServer:
 if __name__ == "__main__":
     if sys.argv[1:2]:
         raise SystemExit(f"unknown command {sys.argv[1]}")
-    server(Entra(Graph(os.environ.get("AIOS_ACCESS_TOKEN")))).run()
+    server(
+        Entra(
+            Graph(
+                os.environ.get("AIOS_ACCESS_TOKEN"),
+                token_file=os.environ.get("AIOS_ACCESS_TOKEN_FILE"),
+            )
+        )
+    ).run()

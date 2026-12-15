@@ -15,6 +15,7 @@ import re
 import sys
 import uuid
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -79,10 +80,29 @@ class PagesError(ToolError):
 class SharePointRest:
     """Calls SharePoint's REST API as the signed-in user, on SHAREPOINT_HOST only."""
 
-    def __init__(self, token: str | None, host: str = HOST, base: str | None = BASE) -> None:
-        self._token = token
+    def __init__(
+        self,
+        token: str | None,
+        host: str = HOST,
+        base: str | None = BASE,
+        token_file: str | None = None,
+    ) -> None:
+        self._started_with = token
+        self._token_file = token_file
         self._host = host
         self._base = base.rstrip("/") if base else None
+
+    @property
+    def _token(self) -> str | None:
+        """The sign-in's token as it is now: ai-os rewrites the file with every
+        renewal, so a long turn keeps working. Read before every request; the token
+        the turn started with only where there is no file."""
+        if self._token_file:
+            try:
+                return Path(self._token_file).read_text(encoding="utf-8").strip() or None
+            except OSError:
+                pass
+        return self._started_with
 
     def site(self, site_url: str) -> str:
         """The site's address, checked to be on SHAREPOINT_HOST: the token goes
@@ -546,4 +566,11 @@ def server(pages: Pages) -> MCPServer:
 if __name__ == "__main__":
     if sys.argv[1:2]:
         raise SystemExit(f"unknown command {sys.argv[1]}")
-    server(Pages(SharePointRest(os.environ.get("AIOS_ACCESS_TOKEN")))).run()
+    server(
+        Pages(
+            SharePointRest(
+                os.environ.get("AIOS_ACCESS_TOKEN"),
+                token_file=os.environ.get("AIOS_ACCESS_TOKEN_FILE"),
+            )
+        )
+    ).run()
