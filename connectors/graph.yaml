@@ -1,0 +1,85 @@
+description: Any Microsoft Graph call (read anything, change with approval), with each user's own rights, within the Graph permissions consented for the app
+config:
+  code: graph
+  oauth:
+    authorization_endpoint: https://login.microsoftonline.com/${M365_TENANT_ID}/oauth2/v2.0/authorize
+    token_endpoint: https://login.microsoftonline.com/${M365_TENANT_ID}/oauth2/v2.0/token
+    client_id: ${M365_CLIENT_ID}
+    client_secret: ${M365_CLIENT_SECRET}
+    scopes:
+    - https://graph.microsoft.com/.default
+    - offline_access
+    - openid
+    - profile
+enabled: true
+sign_in: per_user
+shared_fallback: false
+store:
+  title: Microsoft Graph
+  category: Microsoft
+  version: "1.0.0"
+  author: ai-os templates
+  license: MIT
+  homepage: https://learn.microsoft.com/en-us/graph/api/overview
+  tags:
+  - microsoft
+  - graph
+  - entra
+  - microsoft-365
+  - oauth
+  - code-connector
+  notes: |
+    A **code connector**: a small Python server that ai-os runs itself and that calls
+    Microsoft Graph with the signed-in user's own token. Unlike the Entra, Outlook and
+    SharePoint connectors it has no fixed set of tasks: it offers **any Graph call**,
+    `graph_get` for reading anything (page after page, v1.0 or beta) and
+    `graph_request` for POST, PATCH, PUT and DELETE, **each approved by a human
+    first**. Use it where the other connectors stop: naming the principals of an Azure
+    role assignment, service principals and managed identities, licenses, devices,
+    Teams, sites and drives, security alerts.
+
+    The permissions are **delegated**, and two things limit every call: the Graph
+    permissions **consented for the app registration**, and the user's own rights (an
+    Entra role, a mailbox they may open). It asks for
+    `https://graph.microsoft.com/.default`, so the token carries **every** delegated
+    Graph permission the app was granted. Widening it is adding a permission in Entra
+    and signing in again; no change here. That also means: if one app registration
+    serves the Entra, Outlook and SharePoint connectors too, this connector reaches all
+    of their permissions together. For a narrower Graph connector, give it an app
+    registration of its own.
+
+    Set it up once:
+
+    1. In the [Entra admin center](https://entra.microsoft.com/), **App registrations,
+       New registration** (or reuse the one of the Outlook, SharePoint and Entra
+       connectors): single tenant, platform *Web*, with the redirect URI
+       `https://<your ai-os address>/api/oauth/callback`
+       (on your own machine: `http://localhost:8080/api/oauth/callback`).
+    2. **API permissions, Add a permission, Microsoft Graph, Delegated**: what the
+       agents should reach, at least `User.Read` and `offline_access`; for example
+       `Directory.Read.All` to name users, groups and service principals by id. Then
+       **Grant admin consent** where a permission needs it.
+    3. **Certificates & secrets, New client secret**, and copy its *Value*.
+    4. Paste the tenant id, the client id and the secret below.
+
+    `whoami` lists the permissions a user's token actually carries, which is the first
+    thing to look at when Graph answers 403. For a connector that only reads, set
+    **Read only**. Who may use it at all is set on the connector's access list.
+    Installing it copies `code/graph/` into your configuration repository. Read the
+    code first: it runs inside your installation.
+  variables:
+  - variable: M365_TENANT_ID
+    label: Entra tenant id
+    hint: 'Entra admin center, the app registration, Overview: Directory (tenant) ID.'
+    secret: false
+    required: true
+  - variable: M365_CLIENT_ID
+    label: Entra client id
+    hint: 'The app registration, Overview: Application (client) ID.'
+    secret: false
+    required: true
+  - variable: M365_CLIENT_SECRET
+    label: Entra client secret
+    hint: 'The app registration, Certificates & secrets: the value of a client secret.'
+    secret: true
+    required: true

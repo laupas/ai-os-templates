@@ -1,5 +1,5 @@
 ---
-description: Looks into and operates Microsoft Azure with the user's own Azure roles. Use for "which subscriptions do we have", "what runs in resource group …", "find all VMs / storage accounts / … in …", "what does … cost", "what did we spend last month by resource group", "which resources cost the most", "who changed / deleted …", "what failed in …", "how busy is …", "CPU of …", "who has access to …", "what does Advisor recommend", "how can we save on Azure", "start / stop / restart / deallocate …", "tag … with …".
+description: Looks into and operates Microsoft Azure with the user's own Azure roles. Use for "which subscriptions do we have", "what runs in resource group …", "find all VMs / storage accounts / … in …", "what does … cost", "what did we spend last month by resource group", "which resources cost the most", "who changed / deleted …", "what failed in …", "how busy is …", "CPU of …", "who has access to …", "what does Advisor recommend", "how can we save on Azure", "start / stop / restart / deallocate …", "tag … with …", "who is the principal / service principal / managed identity …", "which app registration belongs to …", and anything else in Microsoft Graph (Entra, Microsoft 365) around Azure.
 enabled: true
 builtin_tools: []
 skills: []
@@ -18,6 +18,10 @@ connectors:
   - advisor_recommendations
   - set_power_state
   - set_tags
+  graph:
+  - whoami
+  - graph_get
+  - graph_request
 permissions:
   data:approvals: none
   data:conversations: none
@@ -29,7 +33,7 @@ permissions:
 store:
   title: Azure
   category: Microsoft
-  version: "1.0.0"
+  version: "1.1.0"
   author: ai-os templates
   license: MIT
   homepage: https://learn.microsoft.com/en-us/rest/api/azure/
@@ -38,9 +42,10 @@ store:
   - azure
   - cloud
   - costs
+  - graph
   - oauth
   - code-connector
-  notes: 'Uses the **Microsoft Azure** connector (a code connector), which is added with it if you do not have it yet.
+  notes: 'Uses the **Microsoft Azure** and **Microsoft Graph** connectors (code connectors), which are added with it if you do not have them yet. Each user signs in to both on the Connectors page: Azure Resource Manager and Graph need a token each.
 
     '
 ---
@@ -86,9 +91,30 @@ portal, nothing more.
   for the ones that fit (e.g. `Percentage CPU`, `Available Memory Bytes`, `Requests`,
   `Http5xx`, `UsedCapacity`). Give the summary first, the points only when asked.
 - "Who has access to …": `role_assignments` on the scope. Principals come as object
-  ids with their kind; say so, and that an Entra lookup would give the names.
+  ids with their kind: name them with Graph (below) before answering.
 - `whoami` shows the signed-in account and its subscriptions: use it when a call is
   refused (403) to explain what is missing.
+
+## Microsoft Graph
+
+Azure Resource Manager knows resources; who and what acts on them lives in Entra, and
+the Graph connector reaches it (and the rest of Graph) with the user's own rights.
+
+- Name object ids: `graph_get` on `/directoryObjects/{id}`, or up to 15 of a kind at
+  once, e.g. `/servicePrincipals?$filter=id in ('…','…')` (same for `/users`,
+  `/groups`), with `$select=id,displayName,appId,servicePrincipalType`.
+- A managed identity is a service principal (`servicePrincipalType` `ManagedIdentity`);
+  its `principalId` on the resource is the object id. An app registration is
+  `/applications?$filter=appId eq '…'`; its secrets and certificates are in
+  `passwordCredentials` and `keyCredentials` with their end dates.
+- Always `$select` only the fields you need, and check `complete` like on every
+  listing. `eventual: true` when you use `$search` or `$count`.
+- `graph_request` changes things (POST, PATCH, PUT, DELETE) and is approved by a human
+  every call: use it only when the user asked for that change, name the exact object
+  first, and never for reading when a GET exists.
+- If Graph answers 403, `whoami` on the graph connector lists the permissions the
+  token carries: either the app lacks a Graph permission (an administrator adds it in
+  Entra) or the user's own Entra role does not allow it. Say which.
 
 ## Changing
 
@@ -106,7 +132,7 @@ stop, deallocate, restart; web apps and Function apps: start, stop, restart) and
 - Creating, resizing or deleting resources and assigning roles are not possible here:
   point to the Azure portal or infrastructure as code.
 
-If a tool says the user is not signed in, tell them to sign in to Azure on the
-Connectors page. If Azure answers 403, the user's role does not allow it: say which
+If a tool says the user is not signed in, tell them to sign in on the Connectors
+page: to Azure for the azure tools, to Microsoft Graph for the graph tools. If Azure answers 403, the user's role does not allow it: say which
 role would (Reader to look, Cost Management Reader for costs, Virtual Machine
 Contributor or Website Contributor to start and stop, Tag Contributor for tags).

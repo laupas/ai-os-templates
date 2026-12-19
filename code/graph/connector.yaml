@@ -1,0 +1,64 @@
+# Microsoft Graph, any call, in the account of whoever the turn is for. ai-os signs
+# each user in with the connector's `oauth:` client and hands the server that user's
+# access token as AIOS_ACCESS_TOKEN; the server keeps nothing. The permissions are
+# delegated: every call is limited by the app's consented permissions and the user's
+# own rights.
+description: >-
+  Any Microsoft Graph call as the signed-in user: read anything with a GET (users,
+  groups, apps and service principals, roles, sign-ins, devices, sites, drives, mail,
+  licenses, security), page after page, v1.0 or beta; and create, change or delete
+  with POST, PATCH, PUT or DELETE, each approved by a human first.
+
+# Every call that can change something is approved by a human.
+approval:
+  always:
+  - graph_request
+
+settings:
+  type: object
+  properties:
+    read_only:
+      type: boolean
+      title: Read only
+      default: false
+      x-locked: true
+      description: Offer only GET; nothing in Microsoft 365 or Entra is changed.
+    allow_beta:
+      type: boolean
+      title: Allow the beta version
+      default: true
+      x-locked: true
+      description: >-
+        Graph's beta endpoint has what v1.0 does not have yet, and may change without
+        notice.
+    max_results:
+      type: integer
+      title: Items unless asked for more
+      default: 25
+      minimum: 1
+      maximum: 1000
+      x-locked: true
+      description: >-
+        What a collection gives when the agent does not ask for more; it may ask for up
+        to the most items per listing.
+    max_listed:
+      type: integer
+      title: Most items per listing
+      default: 1000
+      minimum: 1
+      maximum: 10000
+      x-locked: true
+      description: >-
+        A collection is read page after page up to here; a longer one says that it
+        stopped.
+    max_chars:
+      type: integer
+      title: Longest answer
+      default: 40000
+      minimum: 1000
+      maximum: 500000
+      x-locked: true
+      x-unit: characters
+      description: >-
+        An answer longer than this is cut (a collection loses items from the end and
+        says so), so one call cannot fill the agent's context.
